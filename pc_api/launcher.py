@@ -202,6 +202,10 @@ class VerificationLauncher:
                 self.launch_url = f'http://127.0.0.1:{self.port}/#k={launch_key}'
                 if self.print_url or sys.stdout.isatty():
                     print(self.launch_url, flush=True)
+                    receiver_url = (self.owner.receiver_info or {}).get('url')
+                    print(f'[受信口] 待ち受け中: {receiver_url or "不明"}', flush=True)
+                    print(f'[React]  起動しました: {self.launch_url}', flush=True)
+                    print('[停止]   Ctrl+C で終了します', flush=True)
                 else:
                     print('起動URLは対話端末でのみ表示します。--print-url で明示表示', flush=True)
         except BaseException:
@@ -246,11 +250,21 @@ def main(argv=None) -> int:
     parser.add_argument('--port', type=int, default=8766)
     parser.add_argument('--owner-port', type=int, default=8767)
     parser.add_argument('--usb-pull', action='store_true')
-    parser.add_argument('--streamlit', action='store_true')
-    parser.add_argument('--no-streamlit', action='store_true')
+    streamlit_group = parser.add_mutually_exclusive_group()
+    streamlit_group.add_argument('--streamlit', action='store_true')
+    streamlit_group.add_argument('--no-streamlit', action='store_true')
     parser.add_argument('--watch-inbox-pid', type=int, default=None)
     parser.add_argument('--print-url', action='store_true')
     args = parser.parse_args(argv)
+
+    if args.streamlit:
+        # 旧Streamlit画面のみを起動する。React (8766) や Owner は起動しない。
+        import run_pc
+
+        if Path(args.db).resolve() != (Path.cwd() / 'manager.db').resolve():
+            raise ValueError('run_pc requires manager.db in the current working directory.')
+        run_pc.run_streamlit(['--usb-pull'] if args.usb_pull else [])
+        return 0
 
     launcher = VerificationLauncher(
         db_path=args.db,
@@ -265,18 +279,19 @@ def main(argv=None) -> int:
         print_url=args.print_url,
     )
     exit_code = 0
-    launcher.start()
     try:
-        if args.streamlit:
-            import run_pc
-            if launcher.db_path != (Path.cwd() / 'manager.db').resolve():
-                raise ValueError('run_pc requires manager.db in the current working directory.')
-            run_pc.run_streamlit(['--usb-pull'] if args.usb_pull else [])
-        else:
-            while launcher.api_proc and launcher.api_proc.poll() is None:
-                time.sleep(0.5)
-            if launcher.api_proc is not None and launcher.api_proc.returncode:
-                exit_code = launcher.api_proc.returncode
+        launcher.start()
+    except FileNotFoundError as exc:
+        print(f'エラー: {exc}', file=sys.stderr)
+        print('manager.db が見つかりません。次のいずれかで作成してください:', file=sys.stderr)
+        print(r'  .\venv\Scripts\python.exe tools\make_demo_db.py', file=sys.stderr)
+        print('  または --db で manager.db の場所を指定してください。', file=sys.stderr)
+        return 1
+    try:
+        while launcher.api_proc and launcher.api_proc.poll() is None:
+            time.sleep(0.5)
+        if launcher.api_proc is not None and launcher.api_proc.returncode:
+            exit_code = launcher.api_proc.returncode
     except KeyboardInterrupt:
         pass
     finally:

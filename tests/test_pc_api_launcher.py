@@ -162,7 +162,7 @@ class LauncherTests(unittest.TestCase):
         run_streamlit.assert_not_called()
         fake_launcher.stop.assert_called_once()
 
-    def test_main_streamlit_delegates_to_run_streamlit(self):
+    def test_main_streamlit_delegates_to_run_streamlit_without_starting_react(self):
         seen_argvs = []
         fake_launcher = Mock()
         fake_launcher.db_path = self.db.resolve()
@@ -183,7 +183,43 @@ class LauncherTests(unittest.TestCase):
             os.chdir(previous_cwd)
 
         self.assertEqual(seen_argvs, [['--usb-pull'], []])
-        self.assertEqual(fake_launcher.stop.call_count, 2)
+        # --streamlit は React (8766) を起動しない: start/stop を呼ばない。
+        fake_launcher.start.assert_not_called()
+        fake_launcher.stop.assert_not_called()
+
+    def test_main_streamlit_requires_cwd_manager_db(self):
+        other_dir = self.root / 'other'
+        other_dir.mkdir()
+        with patch('run_pc.run_streamlit') as run_streamlit:
+            previous_cwd = Path.cwd()
+            try:
+                os.chdir(other_dir)
+                with self.assertRaises(ValueError):
+                    launcher_main(['--db', str(self.db), '--streamlit'])
+            finally:
+                os.chdir(previous_cwd)
+        run_streamlit.assert_not_called()
+
+    def test_main_rejects_streamlit_and_no_streamlit_together(self):
+        stderr_buf = io.StringIO()
+        with patch('sys.stderr', stderr_buf), \
+             patch('pc_api.launcher.VerificationLauncher') as launcher_cls, \
+             patch('run_pc.run_streamlit') as run_streamlit:
+            with self.assertRaises(SystemExit) as ctx:
+                launcher_main(['--streamlit', '--no-streamlit'])
+        self.assertEqual(ctx.exception.code, 2)
+        launcher_cls.assert_not_called()
+        run_streamlit.assert_not_called()
+
+    def test_main_missing_db_returns_one_with_guidance(self):
+        stderr_buf = io.StringIO()
+        with patch('sys.stderr', stderr_buf):
+            rc = launcher_main(['--db', str(self.root / 'missing.db')])
+        self.assertEqual(rc, 1)
+        message = stderr_buf.getvalue()
+        self.assertIn('manager.db が見つかりません', message)
+        self.assertIn('make_demo_db.py', message)
+        self.assertIn('--db', message)
 
     def test_start_refuses_port_already_in_use(self):
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -249,7 +285,11 @@ class LauncherTests(unittest.TestCase):
             with redirect_stdout(stdout_buf):
                 launcher.start()
             self.addCleanup(launcher.stop)
-            self.assertIn(launcher.launch_url, stdout_buf.getvalue())
+            output = stdout_buf.getvalue()
+            self.assertIn(launcher.launch_url, output)
+            self.assertIn('[受信口] 待ち受け中:', output)
+            self.assertIn('[React]  起動しました:', output)
+            self.assertIn('[停止]   Ctrl+C で終了します', output)
             launcher.stop()
 
             tty_buf = io.StringIO()
@@ -267,6 +307,7 @@ class LauncherTests(unittest.TestCase):
                 launcher_tty.start()
             self.addCleanup(launcher_tty.stop)
             self.assertIn(launcher_tty.launch_url, tty_buf.getvalue())
+            self.assertIn('[停止]   Ctrl+C で終了します', tty_buf.getvalue())
 
 
 if __name__ == '__main__':

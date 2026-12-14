@@ -205,7 +205,7 @@ class Owner:
         try:
             # Owner 自身が受信口を張るため、受信口も起動する run_pc.main ではなく
             # Streamlit 起動のみを行う run_pc.run_streamlit を呼ぶ。
-            run_pc.run_streamlit()
+            run_pc.run_streamlit(['--usb-pull'] if self.usb_enabled else [])
         finally:
             self.stop()
 
