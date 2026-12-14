@@ -108,7 +108,12 @@ def _estimate_major_step(ordered):
     counts = {}
     for d in diffs:
         counts[d] = counts.get(d, 0) + 1
-    return max(counts, key=lambda d: (counts[d], -d))
+    values = [p['value'] for p in ordered]
+
+    def n_multiples(d):
+        return sum(1 for value in values if _is_step_multiple(value, d))
+
+    return max(counts, key=lambda d: (counts[d], n_multiples(d), -d))
 
 
 def _is_step_multiple(value, step):
@@ -286,7 +291,9 @@ def check_and_fix_local(points, needle_angle, local_result, *,
         else:
             statuses['E'] = 'pass'
     if 'B' in local_checks:
-        if b_inconsistent:
+        if b_res is not None and not b_res['available']:
+            statuses['B'] = 'skip'
+        elif b_inconsistent:
             statuses['B'] = 'fail'
             failed = True
         else:

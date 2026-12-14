@@ -11,6 +11,7 @@ VLMに任せ、実際の位置はOCR＋目盛り線検出（scale_value_detect /
 import base64
 import io
 import json
+import math
 import re
 import time
 
@@ -352,3 +353,139 @@ def read_min_max_with_positions(img):
 
     except Exception:
         return None
+
+
+VLM_OPTIONS = {'temperature': 0, 'seed': 42, 'num_predict': 200, 'num_ctx': 2048}
+DIVERGENCE_ALERT_FS = 15.0
+
+
+def _encode_image_b64(img):
+    """画像を長辺512px以下に縮小し、JPEG(quality=85)のbase64文字列へ変換する。"""
+    rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+    h, w = rgb.shape[:2]
+    max_side = 512
+    if max(h, w) > max_side:
+        scale = max_side / max(h, w)
+        rgb = cv2.resize(rgb, (int(w * scale), int(h * scale)))
+
+    buf = io.BytesIO()
+    Image.fromarray(rgb).save(buf, format='JPEG', quality=85)
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def _parse_strict_number(value):
+    """boolを除外し、有限な数値(int/float)だけをfloatで返す。不正時はNone。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    num = float(value)
+    return num if math.isfinite(num) else None
+
+
+def _parse_strict_bool(value):
+    """bool型そのものだけを許可する（\"false\"や1の誤認を防ぐ）。"""
+    return value if isinstance(value, bool) else None
+
+
+def read_scale_meta(img) -> dict | None:
+    """
+    メーター画像から目盛りのメタ情報だけをVLMに問い合わせる（針が指す値は聞かない）。
+
+    戻り値: {'min_value': float, 'max_value': float, 'unit': str | None,
+            'dual_scale': bool, 'max_pointer': bool}。
+    失敗時（未接続・タイムアウト・不正JSON・型不正・min==max）は None を返す。
+    """
+    try:
+        if img is None or getattr(img, 'size', 0) == 0:
+            return None
+        import ollama
+
+        img_b64 = _encode_image_b64(img)
+        prompt = (
+            "Look at this analog meter image. "
+            "Identify only the scale metadata on the dial face: "
+            "the minimum labeled scale value, the maximum labeled scale value, "
+            "the measurement unit printed on the dial (or null if none), "
+            "whether the dial has dual scales (two different numeric scales), "
+            "and whether the gauge has a secondary max-hold/peak-hold pointer. "
+            "Respond with JSON only, no explanation:\n"
+            '{"min_value": <number>, "max_value": <number>, '
+            '"unit": "<string or null>", '
+            '"dual_scale": <true|false>, "max_pointer": <true|false>}'
+        )
+
+        res = _chat_with_retry(
+            ollama,
+            model=MODEL_NAME,
+            messages=[{
+                'role': 'user',
+                'content': prompt,
+                'images': [img_b64],
+            }],
+            think=False,
+            options=dict(VLM_OPTIONS),
+        )
+
+        msg = res.get('message') if isinstance(res, dict) else getattr(res, 'message', None)
+        content = msg.get('content') if isinstance(msg, dict) else getattr(msg, 'content', None)
+        if not isinstance(content, str):
+            return None
+
+        match = re.search(r'\{.*?\}', content, re.DOTALL)
+        if not match:
+            return None
+        data = json.loads(match.group())
+        if not isinstance(data, dict):
+            return None
+        if not all(k in data for k in ('min_value', 'max_value', 'unit', 'dual_scale', 'max_pointer')):
+            return None
+
+        min_value = _parse_strict_number(data['min_value'])
+        max_value = _parse_strict_number(data['max_value'])
+        if min_value is None or max_value is None or min_value == max_value:
+            return None
+
+        unit = data['unit']
+        if unit is not None:
+            if not isinstance(unit, str):
+                return None
+            unit = unit.strip() or None
+
+        dual_scale = _parse_strict_bool(data['dual_scale'])
+        max_pointer = _parse_strict_bool(data['max_pointer'])
+        if dual_scale is None or max_pointer is None:
+            return None
+
+        return {
+            'min_value': min_value,
+            'max_value': max_value,
+            'unit': unit,
+            'dual_scale': dual_scale,
+            'max_pointer': max_pointer,
+        }
+
+    except Exception:
+        return None
+
+
+def range_divergence_fs(ratio, ocr_min, ocr_max, vlm_min, vlm_max) -> float | None:
+    """
+    同じ針の比 ratio を、OCR の範囲と VLM の範囲で値に直したときの差（OCR の幅に対する %FS）。
+
+    幅が0か、入力に None（または非数値・bool・非有限値）があれば None を返す。
+    """
+    parsed = [
+        _parse_strict_number(v)
+        for v in (ratio, ocr_min, ocr_max, vlm_min, vlm_max)
+    ]
+    if any(v is None for v in parsed):
+        return None
+    ratio_f, ocr_min_f, ocr_max_f, vlm_min_f, vlm_max_f = parsed
+
+    ocr_span = ocr_max_f - ocr_min_f
+    vlm_span = vlm_max_f - vlm_min_f
+    if ocr_span == 0.0 or vlm_span == 0.0:
+        return None
+
+    ocr_value = ocr_min_f + ratio_f * ocr_span
+    vlm_value = vlm_min_f + ratio_f * vlm_span
+    return abs(ocr_value - vlm_value) / abs(ocr_span) * 100.0

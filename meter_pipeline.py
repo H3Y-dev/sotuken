@@ -19,7 +19,9 @@ import numpy as np
 
 import meter_reader
 import local_reading
+import oblique_rectify
 import orientation
+import pose_detector
 import scale_value_detect
 import tick_detect
 import vlm_scale_value
@@ -29,6 +31,122 @@ STAGE_CENTER = 'center'
 STAGE_SCALE = 'scale'
 STAGE_NEEDLE = 'needle'
 STAGE_OK = 'ok'
+
+# pose の値チェック（§7.2）。ここを超えたら agree=False
+POSE_AGREE_FS = 2.5
+# pose の中心と古典的な中心の距離の許容（目盛り半径の中央値に対する比）
+POSE_NEEDLE_CENTER_TOL = 0.05
+_POSE_MODES = ('off', 'check', 'needle', 'fallback')
+
+
+def _valid_range(min_value, max_value):
+    """有限で min < max の数値ペアだけ (min, max) にして返す。それ以外は None。"""
+    try:
+        lo = float(min_value)
+        hi = float(max_value)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(lo) and math.isfinite(hi)) or not lo < hi:
+        return None
+    return lo, hi
+
+
+def _pose_needle_angle(center, ticks, pose_result, result):
+    """needle/fallback 用: 古典的な中心から pose の針先を見た角度。条件を満たさなければ None。"""
+    if pose_result is None or 'pose' not in result:
+        return None
+    tip = pose_result.keypoints.get('needle_tip')
+    pose_center = pose_result.keypoints.get('center')
+    if tip is None or pose_center is None:
+        return None
+    if tip[2] < pose_detector.KPT_CONF_MIN or pose_center[2] < pose_detector.KPT_CONF_MIN:
+        return None
+    radii = []
+    for tick in ticks or ():
+        centroid = tick.get('centroid')
+        if centroid is None:
+            continue
+        radius = math.hypot(centroid[0] - center[0], centroid[1] - center[1])
+        if math.isfinite(radius):
+            radii.append(radius)
+    if not radii:
+        return None
+    median_r = float(np.median(radii))
+    if median_r <= 0:
+        return None
+    if (math.hypot(pose_center[0] - center[0], pose_center[1] - center[1])
+            > POSE_NEEDLE_CENTER_TOL * median_r):
+        return None
+    angle = math.atan2(tip[1] - center[1], tip[0] - center[0])
+    if not math.isfinite(angle):
+        return None
+    result['pose']['used'] = 'needle'
+    return angle
+
+
+def _finalize_optional(result, pose_result, pose_mode, processed_img, use_vlm, vlm_check,
+                       known_range):
+    """pose の値チェック・fallback と VLM の範囲チェックを、オプトイン時だけ結果へ足す。"""
+    if 'pose' in result:
+        entry = result['pose']
+        detected = _valid_range(result.get('min_value'), result.get('max_value'))
+        pose_range = known_range or detected
+        v_pose = (pose_detector.pose_value(pose_result, pose_range[0], pose_range[1],
+                                           cw=entry.get('cw', True))
+                  if pose_range is not None else None)
+        entry['value'] = v_pose
+        shrunk = (known_range is not None and detected is not None
+                  and (detected[1] < known_range[1] - 1e-6
+                       or detected[0] > known_range[0] + 1e-6))
+        # fallback で value を上書きする前に、古典方式の値を退避しておく。
+        # 退避しないと pose 値どうしの自己比較になり、diff_fs が常に 0 になる。
+        classical_value = result.get('value')
+        if (pose_mode == 'fallback' and v_pose is not None
+                and (classical_value is None or shrunk)):
+            result['min_value'] = pose_range[0]
+            result['max_value'] = pose_range[1]
+            result['value'] = v_pose
+            result['read_method'] = 'pose'
+            result['scale_confident'] = False
+            result['stage'] = STAGE_OK
+            entry['used'] = 'fallback'
+            span = pose_range[1] - pose_range[0]
+            if span:
+                result['ratio'] = (v_pose - pose_range[0]) / span
+        if v_pose is not None and classical_value is not None:
+            span = None
+            if detected is not None:
+                span = abs(detected[1] - detected[0])
+            elif pose_range is not None:
+                span = abs(pose_range[1] - pose_range[0])
+            if span:
+                diff = abs(v_pose - classical_value) / span * 100.0
+                entry['diff_fs'] = diff
+                entry['agree'] = diff <= POSE_AGREE_FS
+        if entry.get('used') == 'needle' and entry.get('agree') is False:
+            result['scale_confident'] = False
+
+    if vlm_check and use_vlm:
+        vlm_meta = vlm_scale_value.read_scale_meta(processed_img)
+        if vlm_meta is None:
+            result['vlm_meta'] = {'status': 'unavailable'}
+        else:
+            detected = _valid_range(result.get('min_value'), result.get('max_value'))
+            ratio = None
+            if detected is not None and result.get('value') is not None:
+                ratio = (result['value'] - detected[0]) / (detected[1] - detected[0])
+            divergence = vlm_scale_value.range_divergence_fs(
+                ratio,
+                detected[0] if detected else None,
+                detected[1] if detected else None,
+                vlm_meta['min_value'], vlm_meta['max_value'])
+            entry = dict(vlm_meta)
+            entry['divergence_fs'] = divergence
+            entry['alert'] = (divergence is not None
+                              and divergence >= vlm_scale_value.DIVERGENCE_ALERT_FS)
+            if entry['alert']:
+                result['scale_confident'] = False
+            result['vlm_meta'] = entry
 
 
 def _detect_center(img):
@@ -59,7 +177,10 @@ def _detect_center(img):
     return None, None
 
 
-def read_meter(img, use_vlm=True, *, local_read=True, local_checks=(), needle_angle='segment'):
+def read_meter(img, use_vlm=True, *, local_read=True, local_checks=(), needle_angle='segment',
+               rectify=False, rectify_oblique=None, edge_recovery=False,
+               pose_model=None, pose_mode='check', vlm_check=False,
+               known_min=None, known_max=None):
     """
     画像1枚を自動で読み取る。
 
@@ -69,6 +190,21 @@ def read_meter(img, use_vlm=True, *, local_read=True, local_checks=(), needle_an
     local_read: True（既定）のとき、針を挟む隣接目盛り数字2点から読む局所方式を
                 使い、全体方式とのクロスチェックや全体方式へのフォールバックを行う。
                 Falseにすると従来の全体方式のみで読む。
+    rectify: True のとき、向き補正の後に oblique_rectify.rectify で盤面を正円化し、
+             processed_img を補正後の画像に差し替える（既定: 無効）。
+    rectify_oblique: rectify の別名（None なら無視）。CLI の --rectify-oblique 用。
+    edge_recovery: True のとき、その呼び出しだけ max側の端の数字の回復
+             （scale_value_detect.recover_max_edge_tick）を有効にする。
+             scale_value_detect のグローバル定数は書き換えない（スレッド安全）。
+    pose_model: 4点姿勢推定の ONNX パス。None（既定）なら pose の処理を一切しない。
+    pose_mode: 'off' | 'check' | 'needle' | 'fallback'（既定: 'check'）。'check' は
+             診断のみ、'needle' は針角度を pose に差し替え、'fallback' は値が取れない
+             （または既知範囲より縮んだ）ときだけ pose の値を使う（'needle' を含む）。
+             pose_model が None のときは指定に関わらず pose を実行しない。
+    vlm_check: use_vlm=True のときだけ、VLM に目盛りメタ情報を問い合わせ、範囲の
+             食い違い（15%FS以上）で scale_confident を下げる。値は変えない。
+    known_min/known_max: QR・台帳から分かっている既知の範囲。pose の値計算に優先使用し、
+             pose_mode='fallback' のときの範囲フォールバックにも使う。
 
     戻り値: dict
         stage        : 'ok' か、失敗した段階名（center / scale / needle）
@@ -84,12 +220,20 @@ def read_meter(img, use_vlm=True, *, local_read=True, local_checks=(), needle_an
                         基準にしている（呼び出し元が渡した元のimgでは
                         ないので、オーバーレイ描画等に座標を使うときは
                         必ずこちらを使うこと）
+        オプションを有効にしたときだけ、rectify / pose / vlm_meta が加わる。
     """
     if needle_angle not in ('segment', 'tip'):
         raise ValueError("needle_angle must be 'segment' or 'tip'")
     unsupported_checks = [check for check in local_checks if check not in ('E', 'B')]
     if unsupported_checks:
         raise ValueError(f'unsupported local_checks: {unsupported_checks}')
+    if pose_mode not in _POSE_MODES:
+        raise ValueError(f'unsupported pose_mode: {pose_mode}')
+    if pose_mode in ('needle', 'fallback') and not local_read:
+        raise ValueError(f"pose_mode={pose_mode!r} requires local_read=True")
+    if rectify_oblique is not None:
+        rectify = bool(rectify_oblique)
+    known_range = _valid_range(known_min, known_max)
     result = {
         'stage': None,
         'value': None,
@@ -139,15 +283,39 @@ def read_meter(img, use_vlm=True, *, local_read=True, local_checks=(), needle_an
     except Exception:
         pass
 
+    # ── 斜め写真の正円化（オプトイン。向き補正の後、processed_img 確定の前） ──
+    if rectify:
+        try:
+            img, rectify_info = oblique_rectify.rectify(img)
+        except Exception:
+            rectify_info = {'applied': False, 'reason': 'error'}
+        result['rectify'] = rectify_info
+
     # クロップ・向き補正が終わった後の画像。以降このimgは書き換わらない
     result['processed_img'] = img
+
+    # ── 姿勢推定（オプトイン。processed_img 基準の座標になる） ──
+    pose_result = None
+    if pose_model is not None and pose_mode != 'off':
+        pose_result, pose_status = pose_detector.detect(img, pose_model)
+        result['pose'] = {
+            'status': pose_status,
+            'score': float(pose_result.score) if pose_result is not None else None,
+            'keypoints': ({name: list(pt) for name, pt in pose_result.keypoints.items()}
+                          if pose_result is not None else {}),
+            'value': None, 'diff_fs': None, 'agree': None, 'used': 'none', 'cw': True,
+        }
+
+    def finish(res):
+        _finalize_optional(res, pose_result, pose_mode, img, use_vlm, vlm_check, known_range)
+        return res
 
     # ── 中心点 ──
     center, center_source = _detect_center(img)
     result['center_source'] = center_source
     if center is None:
         result['stage'] = STAGE_CENTER
-        return result
+        return finish(result)
     result['center'] = center
 
     # ── 目盛り線（CLAHEでコントラストを上げてから検出する） ──
@@ -168,10 +336,12 @@ def read_meter(img, use_vlm=True, *, local_read=True, local_checks=(), needle_an
     # ── 目盛りの数値（OCR、必要時のみVLMで補助する） ──
     scale_diagnostics = {}
     numbered_points = {}
+    scale_kwargs = {'edge_recovery': True} if edge_recovery else {}
     try:
         scale = scale_value_detect.detect_scale_values(
             img, ticks, center, use_vlm=use_vlm,
             diagnostics_out=scale_diagnostics,
+            **scale_kwargs,
             **({'numbered_points_out': numbered_points} if local_read else {}))
     except Exception as e:
         scale = None
@@ -179,13 +349,14 @@ def read_meter(img, use_vlm=True, *, local_read=True, local_checks=(), needle_an
     result['scale_diagnostics'] = scale_diagnostics or None
 
     if local_read or needle_angle != 'segment':
-        return _read_optional(img, center, ticks, scale, numbered_points, result,
-                              local_read=local_read, local_checks=local_checks,
-                              needle_angle=needle_angle)
+        return finish(_read_optional(img, center, ticks, scale, numbered_points, result,
+                                     local_read=local_read, local_checks=local_checks,
+                                     needle_angle=needle_angle,
+                                     pose_result=pose_result, pose_mode=pose_mode))
 
     if scale is None:
         result['stage'] = STAGE_SCALE
-        return result
+        return finish(result)
 
     # 数字の位置から主目盛りを付け直した目盛りが返ってきていれば、
     # そちらを以後の基準にする（描画・検証も同じ判定を見られるようにする）
@@ -213,17 +384,18 @@ def read_meter(img, use_vlm=True, *, local_read=True, local_checks=(), needle_an
         calibration_angles=scale.get('calibration'))
     if reading is None:
         result['stage'] = STAGE_NEEDLE
-        return result
+        return finish(result)
 
     result['value'] = reading['value']
     result['ratio'] = reading['ratio']
     result['angle_deg'] = reading['angle_deg']
     result['stage'] = STAGE_OK
-    return result
+    return finish(result)
 
 
 def _read_optional(img, center, ticks, scale, numbered_points, result, *,
-                   local_read, local_checks=(), needle_angle='segment'):
+                   local_read, local_checks=(), needle_angle='segment',
+                   pose_result=None, pose_mode='off'):
     """局所方式・針先角度の評価経路。既定経路の結果項目には触れない。"""
     if scale is not None:
         ticks = scale.get('ticks') or ticks
@@ -233,14 +405,24 @@ def _read_optional(img, center, ticks, scale, numbered_points, result, *,
         result['scale_confident'] = scale.get('is_confident')
     result['ticks'] = ticks
     needle = meter_reader.detect_needle(img, center)
+    pose_angle = None
+    if pose_mode in ('needle', 'fallback'):
+        pose_angle = _pose_needle_angle(center, ticks, pose_result, result)
     if needle is None:
-        result['stage'] = STAGE_SCALE if scale is None else STAGE_NEEDLE
-        return result
-    result['needle_confidence'] = needle['needle_confidence']
-    angle = (needle['angle_tip'] if needle_angle == 'tip'
-             else math.atan2(needle['direction'][1], needle['direction'][0]))
+        # 古典的な針検出が失敗しても、pose の針角度が取れていれば局所方式で読む。
+        if pose_angle is None:
+            result['stage'] = STAGE_SCALE if scale is None else STAGE_NEEDLE
+            return result
+        result['needle_confidence'] = None
+        angle = pose_angle
+    else:
+        result['needle_confidence'] = needle['needle_confidence']
+        angle = (needle['angle_tip'] if needle_angle == 'tip'
+                 else math.atan2(needle['direction'][1], needle['direction'][0]))
+        if pose_angle is not None:
+            angle = pose_angle
     tick_angles = [tick['angle'] for tick in ticks if 'angle' in tick]
-    if scale is not None:
+    if scale is not None and needle is not None:
         reading = meter_reader.compute_reading(
             img, center, scale['zero_pt'], scale['full_pt'],
             scale['min_value'], scale['max_value'], tick_angles=tick_angles or None,
@@ -258,6 +440,9 @@ def _read_optional(img, center, ticks, scale, numbered_points, result, *,
             numbered_points.get('bound', []), angle,
             calibration=(numbered_points.get('calibration') or (scale or {}).get('calibration')),
             tick_spacing=spacing, tick_angles=local_angles)
+        if local is not None and 'pose' in result:
+            # 反時計回りの計器で pose の値計算を合わせるため、局所方式の向きを残す
+            result['pose']['cw'] = bool(local.get('cw', True))
         if local is not None and local_checks:
             local, check_statuses = local_reading.check_and_fix_local(
                 numbered_points.get('bound', []), angle, local,
@@ -268,6 +453,7 @@ def _read_optional(img, center, ticks, scale, numbered_points, result, *,
     if local is not None:
         result.update(value=local['value'], value_local=local['value'],
                       read_method='local', bracket=local['bracket'])
+        fixed = 'fixed' in (result.get('local_checks') or {}).values()
         if result['value_global'] is None:
             result['scale_confident'] = False
         else:
@@ -276,13 +462,20 @@ def _read_optional(img, center, ticks, scale, numbered_points, result, *,
                 result['min_value'] if result['min_value'] is not None else local['min_value'],
                 result['max_value'] if result['max_value'] is not None else local['max_value'])
             result['cross_check_diff_fs'] = diff
-            if diff is not None and diff > 2.5:
-                # 大きく食い違ったときはどちらが正しいか決められないため、実績のある
-                # 全体方式の値を採って要確認にする（meter2で誤読38が単調性のふるいを
-                # 抜け、局所方式だけが外れた実例。2026-10-21）
-                result['value'] = result['value_global']
-                result['read_method'] = 'global_flagged'
-                result['scale_confident'] = False
+            if diff is not None and diff > 2.5 and not fixed:
+                if (result.get('pose') or {}).get('used') == 'needle':
+                    # 針角度を pose に差し替えている場合は、古典針の全体方式へ
+                    # 差し戻すと pose の効果が消える。記録と信頼度低下だけ行う。
+                    result['scale_confident'] = False
+                else:
+                    # 大きく食い違ったときはどちらが正しいか決められないため、実績のある
+                    # 全体方式の値を採って要確認にする（meter2で誤読38が単調性のふるいを
+                    # 抜け、局所方式だけが外れた実例。2026-10-21）
+                    result['value'] = result['value_global']
+                    result['read_method'] = 'global_flagged'
+                    result['scale_confident'] = False
+        if fixed:
+            result['read_method'] = 'local_fixed'
     result['stage'] = (STAGE_OK if result['value'] is not None
                        else STAGE_SCALE if scale is None else STAGE_NEEDLE)
     return result
