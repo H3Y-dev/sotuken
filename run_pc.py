@@ -1,5 +1,7 @@
 """
 PC用起動スクリプト (run_pc.py)。
+既定では React 画面 (pc_api.launcher: 受信口8765＋React 8766) を起動する。
+--streamlit を指定したときだけ、従来どおり以下を実行する。
 1. 起動時に受信口 (manager/receiver.py) をバックグラウンドスレッドで起動。
 2. 続けて同じプロセスで Streamlit (app.py) を起動。
 """
@@ -14,9 +16,9 @@ from manager.receiver import init_receiver_for_app
 from streamlit.web import cli as stcli
 
 
-def main() -> None:
+def run_streamlit(argv=None) -> None:
+    streamlit_args = list(sys.argv[1:] if argv is None else argv)
     # --usb-pull はこのスクリプト専用のオプション。Streamlit には渡さない。
-    streamlit_args = sys.argv[1:]
     usb_pull_enabled = "--usb-pull" in streamlit_args
     if usb_pull_enabled:
         streamlit_args = [arg for arg in streamlit_args if arg != "--usb-pull"]
@@ -41,6 +43,18 @@ def main() -> None:
     app_path = os.path.join(REPO_ROOT, "app.py")
     sys.argv = ["streamlit", "run", app_path] + streamlit_args
     sys.exit(stcli.main())
+
+
+def main(argv=None) -> None:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if "--streamlit" in args:
+        # 旧Streamlit画面。--streamlit 自体は Streamlit へ渡さない。
+        run_streamlit([arg for arg in args if arg != "--streamlit"])
+        return
+
+    # 既定は React 画面 (pc_api.launcher: 受信口＋React)。
+    from pc_api.launcher import main as launcher_main
+    raise SystemExit(launcher_main(args))
 
 
 if __name__ == "__main__":

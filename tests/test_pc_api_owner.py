@@ -96,12 +96,14 @@ class OwnerTests(unittest.TestCase):
         previous = Path.cwd()
         try:
             os.chdir(self.tmp.name)
-            with patch('run_pc.main', side_effect=SystemExit(0)) as main:
+            with patch('run_pc.run_streamlit', side_effect=SystemExit(0)) as run_streamlit, \
+                 patch('run_pc.main') as legacy_main:
                 with self.assertRaises(SystemExit):
                     self.owner.run()
         finally:
             os.chdir(previous)
-        main.assert_called_once()
+        run_streamlit.assert_called_once_with()
+        legacy_main.assert_not_called()
         self.assertIsNone(self.owner.httpd)
 
     def test_idle_client_does_not_block_shutdown(self):

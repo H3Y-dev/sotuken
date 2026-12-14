@@ -246,6 +246,7 @@ def main(argv=None) -> int:
     parser.add_argument('--port', type=int, default=8766)
     parser.add_argument('--owner-port', type=int, default=8767)
     parser.add_argument('--usb-pull', action='store_true')
+    parser.add_argument('--streamlit', action='store_true')
     parser.add_argument('--no-streamlit', action='store_true')
     parser.add_argument('--watch-inbox-pid', type=int, default=None)
     parser.add_argument('--print-url', action='store_true')
@@ -266,21 +267,16 @@ def main(argv=None) -> int:
     exit_code = 0
     launcher.start()
     try:
-        if args.no_streamlit:
+        if args.streamlit:
+            import run_pc
+            if launcher.db_path != (Path.cwd() / 'manager.db').resolve():
+                raise ValueError('run_pc requires manager.db in the current working directory.')
+            run_pc.run_streamlit(['--usb-pull'] if args.usb_pull else [])
+        else:
             while launcher.api_proc and launcher.api_proc.poll() is None:
                 time.sleep(0.5)
             if launcher.api_proc is not None and launcher.api_proc.returncode:
                 exit_code = launcher.api_proc.returncode
-        else:
-            import run_pc
-            if launcher.db_path != (Path.cwd() / 'manager.db').resolve():
-                raise ValueError('run_pc requires manager.db in the current working directory.')
-            saved_argv = sys.argv
-            sys.argv = [sys.argv[0]] + (['--usb-pull'] if args.usb_pull else [])
-            try:
-                run_pc.main()
-            finally:
-                sys.argv = saved_argv
     except KeyboardInterrupt:
         pass
     finally:

@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import socket
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -151,31 +150,39 @@ class LauncherTests(unittest.TestCase):
             with patch('pc_api.launcher.os.kill'), patch('pc_api.launcher.Path.read_bytes', return_value=b'python\x00-m\x00manager.watch_inbox\x00'):
                 _check_watch_inbox_pid(12345)
 
-    def test_main_streamlit_isolates_and_restores_sys_argv(self):
+    def test_main_default_waits_for_react_without_streamlit(self):
+        fake_launcher = Mock()
+        fake_launcher.api_proc.poll.side_effect = [None, 0]
+        fake_launcher.api_proc.returncode = 0
+        with patch('pc_api.launcher.VerificationLauncher', return_value=fake_launcher), \
+             patch('pc_api.launcher.time.sleep'), \
+             patch('run_pc.run_streamlit') as run_streamlit:
+            rc = launcher_main(['--db', str(self.db), '--port', '9999'])
+        self.assertEqual(rc, 0)
+        run_streamlit.assert_not_called()
+        fake_launcher.stop.assert_called_once()
+
+    def test_main_streamlit_delegates_to_run_streamlit(self):
         seen_argvs = []
         fake_launcher = Mock()
         fake_launcher.db_path = self.db.resolve()
 
-        def fake_run_pc_main():
-            seen_argvs.append(list(sys.argv))
+        def fake_run_streamlit(argv=None):
+            seen_argvs.append(list(argv) if argv is not None else None)
 
-        orig_argv = ['launcher.py', '--db', str(self.db), '--port', '9999', '--usb-pull']
         previous_cwd = Path.cwd()
         try:
             os.chdir(self.root)
-            with patch.object(sys, 'argv', list(orig_argv)), \
-                 patch('pc_api.launcher.VerificationLauncher', return_value=fake_launcher), \
-                 patch('run_pc.main', side_effect=fake_run_pc_main):
-                rc = launcher_main(['--db', str(self.db), '--port', '9999', '--usb-pull'])
+            with patch('pc_api.launcher.VerificationLauncher', return_value=fake_launcher), \
+                 patch('run_pc.run_streamlit', side_effect=fake_run_streamlit):
+                rc = launcher_main(['--db', str(self.db), '--port', '9999', '--usb-pull', '--streamlit'])
                 self.assertEqual(rc, 0)
-                self.assertEqual(sys.argv, orig_argv)
-                rc2 = launcher_main(['--db', str(self.db), '--port', '9999'])
+                rc2 = launcher_main(['--db', str(self.db), '--port', '9999', '--streamlit'])
                 self.assertEqual(rc2, 0)
-                self.assertEqual(sys.argv, orig_argv)
         finally:
             os.chdir(previous_cwd)
 
-        self.assertEqual(seen_argvs, [['launcher.py', '--usb-pull'], ['launcher.py']])
+        self.assertEqual(seen_argvs, [['--usb-pull'], []])
         self.assertEqual(fake_launcher.stop.call_count, 2)
 
     def test_start_refuses_port_already_in_use(self):
