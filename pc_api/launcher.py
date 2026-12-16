@@ -262,7 +262,7 @@ def main(argv=None) -> int:
         import run_pc
 
         if Path(args.db).resolve() != (Path.cwd() / 'manager.db').resolve():
-            raise ValueError('run_pc requires manager.db in the current working directory.')
+            parser.error('--streamlit では、--db に現在の作業ディレクトリの manager.db 以外を指定できません。')
         run_pc.run_streamlit(['--usb-pull'] if args.usb_pull else [])
         return 0
 

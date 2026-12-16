@@ -190,14 +190,19 @@ class LauncherTests(unittest.TestCase):
     def test_main_streamlit_requires_cwd_manager_db(self):
         other_dir = self.root / 'other'
         other_dir.mkdir()
-        with patch('run_pc.run_streamlit') as run_streamlit:
+        stderr_buf = io.StringIO()
+        with patch('sys.stderr', stderr_buf), \
+             patch('run_pc.run_streamlit') as run_streamlit:
             previous_cwd = Path.cwd()
             try:
                 os.chdir(other_dir)
-                with self.assertRaises(ValueError):
+                with self.assertRaises(SystemExit) as ctx:
                     launcher_main(['--db', str(self.db), '--streamlit'])
             finally:
                 os.chdir(previous_cwd)
+        self.assertEqual(ctx.exception.code, 2)
+        self.assertIn('--streamlit', stderr_buf.getvalue())
+        self.assertIn('manager.db', stderr_buf.getvalue())
         run_streamlit.assert_not_called()
 
     def test_main_rejects_streamlit_and_no_streamlit_together(self):

@@ -134,18 +134,18 @@ python -m pip install -r requirements.txt
 > `app.py`（T6のWeb UI）を使わない場合、この2つは無くても
 > `main_sotuken.py`の動作には影響しません。
 
-### Web UI（`app.py`）の起動
+### Web UI（React）の起動
 
 **推奨される起動方法（スマホ画像受信口も同時に待受開始）**:
 ```powershell
 .\venv\Scripts\python.exe run_pc.py
 ```
 ブラウザを開かなくてもスマホからの画像受信口（ポート8765）が直ちに立ち上がります。
-続けて同じプロセスでStreamlitのWeb UIが起動し、ブラウザが開きます（開かない場合は `http://localhost:8501`）。停止は `Ctrl+C`。
+続けてReactのWeb UI（ポート8766）が起動し、起動URL（`http://127.0.0.1:8766/#k=...`）が表示されます（非対話環境では `--print-url` を付けるとURLを表示します）。停止は `Ctrl+C`。
 
-従来の方法でも起動できます（この場合、受信口はブラウザでページを開いたときに起動します）:
+従来のStreamlit UIを使う場合:
 ```powershell
-.\venv\Scripts\python.exe -m streamlit run app.py
+.\venv\Scripts\python.exe run_pc.py --streamlit
 ```
 
 > [!important] 初回起動でメールアドレスの入力を求められたら
@@ -389,13 +389,13 @@ CUDA error: device kernel image is invalid
 - PCで `adb` コマンドが利用可能であること（環境変数 `ADB`、`PATH`、または `%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe` に配置）。
 
 ### 各プロセスの並行起動
-`app.py`、`watch_inbox.py`、`usb_pull.py` をそれぞれ別のターミナルで起動して運用します。
+React UI、`watch_inbox.py`、`usb_pull.py` をそれぞれ別のターミナルで起動して運用します。
 
 1. **Web UI（兼 スマホWi-Fi受信口）の起動**:
    ```powershell
    .\venv\Scripts\python.exe run_pc.py
    ```
-   ※従来どおり `.\venv\Scripts\python.exe -m streamlit run app.py` でも起動できますが、`run_pc.py` を使うとブラウザを開く前から受信口が確実に立ち上がります。
+   ※従来のStreamlit UIを使う場合は `.\venv\Scripts\python.exe run_pc.py --streamlit` を指定します。
 2. **フォルダ監視・自動解析パイプラインの起動**:
    ```powershell
    .\venv\Scripts\python.exe -m manager.watch_inbox
