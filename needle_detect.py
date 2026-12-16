@@ -11,17 +11,12 @@ def _line_length(line):
     return math.hypot(x2 - x1, y2 - y1)
 
 
-def _is_red_candidate(hsv, line, *, min_saturation=100, min_fraction=0.08):
-    """線分周辺で赤色が十分な割合を占めるかを返す。"""
-    h, w = hsv.shape[:2]
-    x1, y1, x2, y2 = line
-
-    line_mask = np.zeros((h, w), dtype=np.uint8)
-    # Hough線が針の輪郭上に出ることもあるため、中心線の両側2pxも調べる。
-    cv2.line(line_mask, (x1, y1), (x2, y2), 255, 5)
-    sampled = line_mask > 0
-    if not np.any(sampled):
-        return False
+def _red_fraction_in_mask(hsv, mask, *, min_saturation=100):
+    """指定マスク内での赤画素の割合を返す。"""
+    sampled = mask > 0
+    count = int(np.count_nonzero(sampled))
+    if count == 0:
+        return 0.0
 
     hue = hsv[:, :, 0]
     saturation = hsv[:, :, 1]
@@ -31,9 +26,40 @@ def _is_red_candidate(hsv, line, *, min_saturation=100, min_fraction=0.08):
     # 暗部の色相ノイズを除きつつ、暗い赤塗装は残すための下限である。
     red = (((hue <= 10) | (hue >= 170)) &
            (saturation >= min_saturation) & (value >= 50))
+    return float(np.count_nonzero(red & sampled)) / count
+
+
+def _is_red_candidate(hsv, line, *, min_saturation=100, min_fraction=0.08):
+    """線分周辺で赤色が十分な割合を占めるかを返す。"""
+    h, w = hsv.shape[:2]
+    x1, y1, x2, y2 = line
+
+    line_mask = np.zeros((h, w), dtype=np.uint8)
+    # Hough線が針の輪郭上に出ることもあるため、中心線の両側2pxも調べる。
+    cv2.line(line_mask, (x1, y1), (x2, y2), 255, 5)
     # 5px幅の標本帯では細い針でも赤画素が帯全体の約1割になる。8%未満なら
     # 赤い文字や圧縮ノイズの偶然の混入として扱う。
-    return float(np.count_nonzero(red & sampled)) / np.count_nonzero(sampled) >= min_fraction
+    return _red_fraction_in_mask(hsv, line_mask, min_saturation=min_saturation) >= min_fraction
+
+
+def _is_low_sat_red_above_bg(hsv, line, *, min_saturation=75, min_fraction=0.25, min_bg_margin=0.15):
+    """線分自体が両脇の背景より十分に低彩度赤かを判定する。"""
+    h, w = hsv.shape[:2]
+    x1, y1, x2, y2 = line
+
+    line_mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.line(line_mask, (x1, y1), (x2, y2), 255, 5)
+    line_frac = _red_fraction_in_mask(hsv, line_mask, min_saturation=min_saturation)
+    if line_frac < min_fraction:
+        return False
+
+    wide_mask = np.zeros((h, w), dtype=np.uint8)
+    inner_mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.line(wide_mask, (x1, y1), (x2, y2), 255, 15)
+    cv2.line(inner_mask, (x1, y1), (x2, y2), 255, 7)
+    bg_mask = np.where((wide_mask > 0) & (inner_mask == 0), np.uint8(255), np.uint8(0))
+    bg_frac = _red_fraction_in_mask(hsv, bg_mask, min_saturation=min_saturation)
+    return (line_frac - bg_frac) >= min_bg_margin
 
 
 def _outward(line, center):
@@ -136,12 +162,13 @@ def select_indicator_candidate(img, candidates, *, center=None, edges=None, supp
         if supported_choice is not None:
             return supported_choice
 
-    # 低彩度の赤い置き針（S>=100では赤判定をすり抜けるが S>=75 で25%以上赤）が
-    # 最長候補になった場合、中心付近から別方向に伸びる高彩度赤針または非赤針を優先する。
+    # 低彩度の赤い置き針（S>=100では赤判定をすり抜けるが S>=75 で25%以上赤、
+    # かつ両脇の背景帯より赤割合が十分高い）が最長候補になった場合、
+    # 中心付近から別方向に伸びる高彩度赤針または非赤針を優先する。
     longest_length = _line_length(longest)
     if (bounds is None and center is not None and longest_length > 0
             and not _is_red_candidate(hsv, longest)
-            and _is_red_candidate(hsv, longest, min_saturation=75, min_fraction=0.25)):
+            and _is_low_sat_red_above_bg(hsv, longest)):
         origin = np.asarray(center, dtype=float)
         longest_axis, _ = _outward(longest, origin)
         same_direction = math.cos(math.radians(10))

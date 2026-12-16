@@ -193,6 +193,19 @@ class TestSelectIndicatorCandidate(unittest.TestCase):
         )
         self.assertEqual(chosen, low_sat_red)
 
+    def test_black_needle_on_reddish_background_is_not_replaced(self):
+        """赤みのある背景上の最長黒針は、背景色の混入で短い影線へ置き換わらない。"""
+        # 背景を低彩度の赤み（BGR=(120,120,180), S≈85）で塗る
+        img = np.full((260, 260, 3), (120, 120, 180), dtype=np.uint8)
+        center = (130, 130)
+        black_needle = (130, 130, 240, 130)  # 長さ110、細い黒針（周囲に背景色が混ざる）
+        shadow_line = (130, 130, 130, 45)    # 長さ85（77%）、別方向の影線
+        cv2.line(img, black_needle[:2], black_needle[2:], (20, 20, 20), 2)
+        cv2.line(img, shadow_line[:2], shadow_line[2:], (30, 30, 30), 2)
+
+        chosen = select_indicator_candidate(img, [black_needle, shadow_line], center=center)
+        self.assertEqual(chosen, black_needle)
+
 
 if __name__ == '__main__':
     unittest.main()
