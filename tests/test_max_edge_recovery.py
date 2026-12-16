@@ -132,18 +132,52 @@ class MaxEdgeRecoveryTest(unittest.TestCase):
         self.assertAlmostEqual(added[0]['angle'], math.radians(44.1), places=4)
 
     def test_recovers_nonzero_known_min_range(self):
-        """非ゼロ起点（例: -20〜120）でも known_min 基準の刻み判定で上限を回復できる。"""
+        """非ゼロ起点（-10/10/30→150）では origin=0 だと失敗し、known_min 基準でのみ上限を回復できる。"""
         ticks = [_tick(0.0), _tick(0.5), _tick(1.0)]
         numbers = [
-            _number(-20, 0.0), _number(0, 0.5),
-            _number(20, 1.0), _number(120, 3.5),
+            _number(-10, 0.0), _number(10, 0.5),
+            _number(30, 1.0), _number(150, 4.0),
         ]
+        # known なしでは 0起点の20倍数判定で弾かれる
+        no_known = scale_value_detect.recover_max_edge_tick(numbers, ticks, self.center)
+        self.assertIs(no_known, ticks)
+
         recovered = scale_value_detect.recover_max_edge_tick(
-            numbers, ticks, self.center, known_min=-20.0, known_max=120.0)
+            numbers, ticks, self.center, known_min=-10.0, known_max=150.0)
         added = [t for t in recovered if t.get('recovered') in ('max_edge', 'max_edge_known')]
         self.assertEqual(len(added), 1)
-        expected_angle = math.atan2(math.sin(3.5), math.cos(3.5))
+        expected_angle = math.atan2(math.sin(4.0), math.cos(4.0))
         self.assertAlmostEqual(added[0]['angle'], expected_angle, places=4)
+
+    def test_run_ocr_tick_filters_off_step_misread_when_known_max_rescued(self):
+        """max_edge_known 救済時は刻みに整合しない誤読(108)を校正点から除外する。"""
+        img = np.zeros((10, 10, 3), dtype=np.uint8)
+        ticks = [
+            _tick(math.radians(156.2)),
+            _tick(math.radians(227.2)),
+            _tick(math.radians(316.0)),
+        ]
+        numbers = [
+            _number(0, math.radians(146.0)),
+            _number(50, math.radians(227.4)),
+            _number(108, math.radians(315.1)),
+            _number(150, math.radians(44.1)),
+        ]
+        captured_bound = []
+
+        def fake_determine(bound, **kw):
+            captured_bound.append([b['value'] for b in bound])
+            return None
+
+        with patch('scale_value_detect.refine_major_ticks_from_numbers',
+                   side_effect=lambda nums, ts, c, **kw: ts), \
+                patch('scale_value_detect.extend_ticks_to_numbers',
+                      side_effect=lambda nums, ts, c, **kw: ts), \
+                patch('scale_value_detect.determine_min_max', side_effect=fake_determine):
+            scale_value_detect._run_ocr_tick(
+                img, ticks, self.center, 12.0, 3, numbers=numbers,
+                edge_recovery=True, known_min=0.0, known_max=150.0)
+        self.assertEqual([sorted(vals) for vals in captured_bound], [[0.0, 50.0, 150.0]])
 
     def test_does_not_recover_when_known_max_differs_from_candidate(self):
         """0のtickがずれた状態で候補が known_max と一致しない場合は救済しない。"""

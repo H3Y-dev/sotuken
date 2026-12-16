@@ -922,10 +922,8 @@ def recover_max_edge_tick(numbers, ticks, center, max_angle_deg=12.0, *,
                   and is_multiple(float(n['value']))]
     if has_known:
         known_max_f = float(known_max)
-        known_matches = [n for n in candidates
-                         if abs(float(n['value']) - known_max_f) <= 1e-4]
-        if known_matches:
-            candidates = known_matches
+        candidates = [n for n in candidates
+                      if abs(float(n['value']) - known_max_f) <= 1e-4]
     if not candidates:
         return ticks
 
