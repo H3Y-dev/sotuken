@@ -106,6 +106,62 @@ class MaxEdgeRecoveryTest(unittest.TestCase):
         finally:
             scale_value_detect.ENABLE_MAX_EDGE_RECOVERY = original
 
+    def test_recovers_known_max_via_ocr_interpolation_when_zero_tick_shifted(self):
+        """0のtickがずれて外挿12度ガードに落ちても、known_max一致ならOCR内挿照合で救済する。"""
+        # 0のOCR角=146°、tick=156.2°（約10°ずれ）、50=227.4°、108=315.1°、150=44.1°(404.1°)
+        ticks = [
+            _tick(math.radians(156.2)),
+            _tick(math.radians(227.2)),
+            _tick(math.radians(316.0)),
+        ]
+        numbers = [
+            _number(0, math.radians(146.0)),
+            _number(50, math.radians(227.4)),
+            _number(108, math.radians(315.1)),
+            _number(150, math.radians(44.1)),
+        ]
+        # known範囲なしでは従来どおり外挿ガードで弾かれる
+        no_known = scale_value_detect.recover_max_edge_tick(numbers, ticks, self.center)
+        self.assertIs(no_known, ticks)
+
+        # known_min=0, known_max=150 を渡すとOCR内挿で150が救済される
+        recovered = scale_value_detect.recover_max_edge_tick(
+            numbers, ticks, self.center, known_min=0.0, known_max=150.0)
+        added = [t for t in recovered if t.get('recovered') == 'max_edge_known']
+        self.assertEqual(len(added), 1)
+        self.assertAlmostEqual(added[0]['angle'], math.radians(44.1), places=4)
+
+    def test_recovers_nonzero_known_min_range(self):
+        """非ゼロ起点（例: -20〜120）でも known_min 基準の刻み判定で上限を回復できる。"""
+        ticks = [_tick(0.0), _tick(0.5), _tick(1.0)]
+        numbers = [
+            _number(-20, 0.0), _number(0, 0.5),
+            _number(20, 1.0), _number(120, 3.5),
+        ]
+        recovered = scale_value_detect.recover_max_edge_tick(
+            numbers, ticks, self.center, known_min=-20.0, known_max=120.0)
+        added = [t for t in recovered if t.get('recovered') in ('max_edge', 'max_edge_known')]
+        self.assertEqual(len(added), 1)
+        expected_angle = math.atan2(math.sin(3.5), math.cos(3.5))
+        self.assertAlmostEqual(added[0]['angle'], expected_angle, places=4)
+
+    def test_does_not_recover_when_known_max_differs_from_candidate(self):
+        """0のtickがずれた状態で候補が known_max と一致しない場合は救済しない。"""
+        ticks = [
+            _tick(math.radians(156.2)),
+            _tick(math.radians(227.2)),
+            _tick(math.radians(316.0)),
+        ]
+        numbers = [
+            _number(0, math.radians(146.0)),
+            _number(50, math.radians(227.4)),
+            _number(108, math.radians(315.1)),
+            _number(150, math.radians(44.1)),
+        ]
+        recovered = scale_value_detect.recover_max_edge_tick(
+            numbers, ticks, self.center, known_min=0.0, known_max=200.0)
+        self.assertIs(recovered, ticks)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -337,6 +337,9 @@ def read_meter(img, use_vlm=True, *, local_read=True, local_checks=(), needle_an
     scale_diagnostics = {}
     numbered_points = {}
     scale_kwargs = {'edge_recovery': True} if edge_recovery else {}
+    if edge_recovery and known_min is not None and known_max is not None:
+        scale_kwargs['known_min'] = known_min
+        scale_kwargs['known_max'] = known_max
     try:
         scale = scale_value_detect.detect_scale_values(
             img, ticks, center, use_vlm=use_vlm,
