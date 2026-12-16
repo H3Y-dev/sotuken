@@ -422,6 +422,8 @@ def main(argv=None):
                         default='off', help='pose の使い方（既定: off）')
     parser.add_argument('--vlm-check', action='store_true',
                         help='VLM に目盛りメタ情報を問い合わせる（--no-vlm と併用不可）')
+    parser.add_argument('--vlm-crop', action='store_true',
+                        help='VLM による盤面クロップを有効化する（既定: オフ、--no-vlm と併用不可）')
     parser.add_argument('-o', '--output',
                         help='結果をJSONで保存するパス')
     parser.add_argument('--tolerance', type=float,
@@ -454,6 +456,11 @@ def main(argv=None):
             print('警告: --vlm-check は VLM 無効時には使えません。無視します')
         else:
             read_options['vlm_check'] = True
+    if args.vlm_crop:
+        if args.no_vlm:
+            print('警告: --vlm-crop は VLM 無効時には使えません。無視します')
+        else:
+            read_options['vlm_crop'] = True
 
     with open(args.groundtruth, encoding='utf-8') as f:
         entries = json.load(f)

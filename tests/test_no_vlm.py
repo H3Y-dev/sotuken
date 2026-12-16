@@ -70,6 +70,22 @@ class TestNoVlmRegression(unittest.TestCase):
         passed_numbers = [call.kwargs.get('numbers') for call in mock_run_ocr.call_args_list]
         self.assertGreaterEqual(sum(n is fake_nums for n in passed_numbers), 2)
 
+    def test_rectify_applied_clears_orientation_ocr_cache(self):
+        """正円化（rectify）で画像が変わった場合は向き判定のOCR結果を使い回さない。"""
+        img = np.zeros((64, 64, 3), dtype=np.uint8)
+        warped = np.ones((64, 64, 3), dtype=np.uint8)
+        fake_nums = [{'value': 0.0, 'cx': 10, 'cy': 50, 'score': 0.99}]
+        with mock.patch('orientation.scale_value_detect.read_scale_numbers', return_value=fake_nums), \
+             mock.patch('oblique_rectify.rectify', return_value=(warped, {'applied': True})), \
+             mock.patch('meter_pipeline._detect_center', return_value=((32, 32), 'circle')), \
+             mock.patch('tick_detect.apply_clahe', side_effect=lambda im, *a, **k: im.copy()), \
+             mock.patch('tick_detect.detect_scale_ticks', return_value=[]), \
+             mock.patch('scale_value_detect.detect_scale_values', return_value=None) as mock_detect:
+            meter_pipeline.read_meter(img, use_vlm=False, rectify=True)
+
+        self.assertEqual(mock_detect.call_count, 1)
+        self.assertNotIn('precomputed_numbers', mock_detect.call_args.kwargs)
+
 
 if __name__ == '__main__':
     unittest.main()
