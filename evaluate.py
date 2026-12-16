@@ -193,8 +193,14 @@ def _resolve_path(path, base_dir):
     return os.path.normpath(os.path.join(base_dir, path))
 
 
-def evaluate_entry(entry, base_dir, use_vlm=True, *, local_read=True, local_checks=(), needle_angle='segment'):
-    """正解データ1件を読み取り、誤差を計算して1行分の結果を返す"""
+def evaluate_entry(entry, base_dir, use_vlm=True, *, local_read=True, local_checks=(),
+                   needle_angle='segment', read_options=None):
+    """正解データ1件を読み取り、誤差を計算して1行分の結果を返す
+
+    read_options: meter_pipeline.read_meter にそのまま渡す追加オプション
+                  （edge_recovery / rectify / pose_model / pose_mode / vlm_check /
+                  known_min / known_max）。既定は None（現行と同じ）。
+    """
     image_path = _resolve_path(entry['image'], base_dir)
     row = {
         'image': entry['image'],
@@ -243,10 +249,12 @@ def evaluate_entry(entry, base_dir, use_vlm=True, *, local_read=True, local_chec
     started = time.time()
     result = meter_pipeline.read_meter(
         img, use_vlm=use_vlm, local_read=local_read,
-        local_checks=local_checks, needle_angle=needle_angle)
+        local_checks=local_checks, needle_angle=needle_angle,
+        **(read_options or {}))
     row['elapsed_sec'] = round(time.time() - started, 2)
     for key in ('read_method', 'value_local', 'value_global', 'cross_check_diff_fs', 'bracket',
-                'local_checks', 'scale_confident', 'needle_confidence', 'needle_angle_source'):
+                'local_checks', 'scale_confident', 'needle_confidence', 'needle_angle_source',
+                'rectify', 'pose', 'vlm_meta'):
         if key in result:
             row[key] = result[key]
     if not local_read:
@@ -397,10 +405,25 @@ def main(argv=None):
                         help='針を挟む数字2点で読む（既定: 有効）')
     parser.add_argument('--no-local-read', dest='local_read', action='store_false',
                         help='全体方式のみで読む（local_read を無効化）')
-    parser.add_argument('--local-checks', default='', help='誤読チェック（Stage1では空のみ対応）')
+    parser.add_argument('--local-checks', default='', help='誤読チェック（E,B をカンマ区切りで指定）')
     parser.add_argument('--needle-angle', choices=('segment', 'tip'), default='segment')
     parser.add_argument('--no-vlm', action='store_true',
                         help='VLM処理をすべて無効化し、OCR/画像処理だけで評価する')
+    parser.add_argument('--use-vlm', dest='no_vlm', action='store_false',
+                        help='VLM処理を有効にする（既定で有効。--no-vlm の逆）')
+    parser.add_argument('--edge-recovery', action='store_true',
+                        help='max側の端の数字の回復を有効にする（既定: 無効）')
+    parser.add_argument('--rectify', '--rectify-oblique', dest='rectify_oblique',
+                        action='store_true',
+                        help='斜め写真の正円化を有効にする（既定: 無効）')
+    parser.add_argument('--pose-model', default=None,
+                        help='4点姿勢推定の ONNX パス（省略時は pose を使わない）')
+    parser.add_argument('--pose-mode', choices=('off', 'check', 'needle', 'fallback'),
+                        default='off', help='pose の使い方（既定: off）')
+    parser.add_argument('--vlm-check', action='store_true',
+                        help='VLM に目盛りメタ情報を問い合わせる（--no-vlm と併用不可）')
+    parser.add_argument('--vlm-crop', action='store_true',
+                        help='VLM による盤面クロップを有効化する（既定: オフ、--no-vlm と併用不可）')
     parser.add_argument('-o', '--output',
                         help='結果をJSONで保存するパス')
     parser.add_argument('--tolerance', type=float,
@@ -415,6 +438,29 @@ def main(argv=None):
     unsupported = [c for c in local_checks if c not in ('E', 'B')]
     if unsupported:
         parser.error(f'unsupported --local-checks: {unsupported}')
+    if args.pose_mode != 'off' and not args.pose_model:
+        parser.error('--pose-mode を off 以外に指定する場合は --pose-model も指定してください')
+
+    read_options = {}
+    if args.edge_recovery:
+        read_options['edge_recovery'] = True
+    if args.rectify_oblique:
+        read_options['rectify'] = True
+    read_options['pose_mode'] = args.pose_mode
+    if args.pose_model:
+        read_options['pose_model'] = args.pose_model
+        if args.pose_mode == 'off':
+            print('警告: --pose-model を指定していますが --pose-mode が off のため pose は動きません')
+    if args.vlm_check:
+        if args.no_vlm:
+            print('警告: --vlm-check は VLM 無効時には使えません。無視します')
+        else:
+            read_options['vlm_check'] = True
+    if args.vlm_crop:
+        if args.no_vlm:
+            print('警告: --vlm-crop は VLM 無効時には使えません。無視します')
+        else:
+            read_options['vlm_crop'] = True
 
     with open(args.groundtruth, encoding='utf-8') as f:
         entries = json.load(f)
@@ -448,7 +494,8 @@ def main(argv=None):
         entry.setdefault('tolerance_percent', args.tolerance)
         rows.append(evaluate_entry(entry, base_dir, use_vlm=not args.no_vlm,
                                    local_read=args.local_read, local_checks=local_checks,
-                                   needle_angle=args.needle_angle))
+                                   needle_angle=args.needle_angle,
+                                   read_options=read_options))
 
     summary = summarize(rows)
     print_report(rows, summary, args.tolerance)

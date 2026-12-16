@@ -185,6 +185,89 @@ class LocalPipelineTest(unittest.TestCase):
         self.assertEqual(result['local_checks'], {'E': 'fixed', 'B': 'fixed', 'C': 'off', 'D': 'off'})
         self.assertAlmostEqual(result['value_local'], 75.0)
 
+    def test_b_unavailable_marks_skip_without_changing_value(self):
+        import local_reading
+        points = [dict(value=0, angle=0.0, score=.9),
+                  dict(value=50, angle=math.pi / 2, score=.9),
+                  dict(value=100, angle=math.pi, score=.9)]
+        local = local_reading.read_local(points, math.pi / 4)
+        checked, statuses = local_reading.check_and_fix_local(
+            points, math.pi / 4, local, local_checks=('E', 'B'), tick_angles=[])
+        self.assertIs(checked, local)
+        self.assertEqual(statuses['B'], 'skip')
+        self.assertEqual(statuses['E'], 'pass')
+        self.assertAlmostEqual(checked['value'], local['value'])
+
+    def test_fixed_keeps_local_value_and_method(self):
+        ticks = [{'angle': i * math.pi / 10} for i in range(11)]
+        self.mocks['tick_detect.detect_scale_ticks'].return_value = ticks
+
+        def fake_scale(img, ticks_arg, center, use_vlm=True, diagnostics_out=None, numbered_points_out=None):
+            if numbered_points_out is not None:
+                numbered_points_out.update(
+                    bound=[
+                        {'value': 0, 'angle': 0.0, 'score': 0.9},
+                        {'value': 50, 'angle': math.pi / 2, 'score': 0.9},
+                        {'value': 108, 'angle': math.pi, 'score': 0.85},
+                    ],
+                    calibration=[(0.0, 0), (math.pi / 2, 50), (math.pi, 108)],
+                    ticks=ticks,
+                )
+            return {
+                'zero_pt': {'angle': 0.0}, 'full_pt': {'angle': math.pi},
+                'min_value': 0, 'max_value': 108, 'source': 'ocr_tick', 'is_confident': True,
+                'ticks': ticks,
+                'calibration': [(0.0, 0), (math.pi / 2, 50), (math.pi, 108)],
+            }
+
+        self.mocks['meter_reader.detect_needle'].return_value['direction'] = (math.cos(3 * math.pi / 4), math.sin(3 * math.pi / 4))
+        self.mocks['meter_reader.compute_reading'].return_value = {'value': 81.0, 'ratio': 0.75, 'angle_deg': 135.0}
+        with patch('meter_pipeline.scale_value_detect.detect_scale_values', side_effect=fake_scale):
+            result = meter_pipeline.read_meter(self.img, use_vlm=False, local_read=True, local_checks=('E', 'B'))
+        self.assertEqual(result['local_checks'], {'E': 'fixed', 'B': 'fixed', 'C': 'off', 'D': 'off'})
+        self.assertEqual(result['read_method'], 'local_fixed')
+        self.assertAlmostEqual(result['value'], 75.0)
+        self.assertEqual(result['value_global'], 81.0)
+        self.assertGreater(result['cross_check_diff_fs'], 2.5)
+
+    def test_fixed_without_global_keeps_local_fixed(self):
+        ticks = [{'angle': i * math.pi / 10} for i in range(11)]
+        self.mocks['tick_detect.detect_scale_ticks'].return_value = ticks
+
+        def fake_scale(img, ticks_arg, center, use_vlm=True, diagnostics_out=None, numbered_points_out=None):
+            if numbered_points_out is not None:
+                numbered_points_out.update(
+                    bound=[
+                        {'value': 0, 'angle': 0.0, 'score': 0.9},
+                        {'value': 50, 'angle': math.pi / 2, 'score': 0.9},
+                        {'value': 108, 'angle': math.pi, 'score': 0.85},
+                    ],
+                    calibration=[(0.0, 0), (math.pi / 2, 50), (math.pi, 108)],
+                    ticks=ticks,
+                )
+            return {
+                'zero_pt': {'angle': 0.0}, 'full_pt': {'angle': math.pi},
+                'min_value': 0, 'max_value': 108, 'source': 'ocr_tick', 'is_confident': True,
+                'ticks': ticks,
+                'calibration': [(0.0, 0), (math.pi / 2, 50), (math.pi, 108)],
+            }
+
+        self.mocks['meter_reader.detect_needle'].return_value['direction'] = (math.cos(3 * math.pi / 4), math.sin(3 * math.pi / 4))
+        self.mocks['meter_reader.compute_reading'].return_value = None
+        with patch('meter_pipeline.scale_value_detect.detect_scale_values', side_effect=fake_scale):
+            result = meter_pipeline.read_meter(self.img, use_vlm=False, local_read=True, local_checks=('E', 'B'))
+        self.assertEqual(result['read_method'], 'local_fixed')
+        self.assertAlmostEqual(result['value'], 75.0)
+        self.assertIsNone(result['value_global'])
+        self.assertFalse(result['scale_confident'])
+
+    def test_estimate_major_step_prefers_multiple_count_on_ties(self):
+        import local_reading
+        ordered = [dict(value=v) for v in (0, 50, 108, 150)]
+        self.assertEqual(local_reading._estimate_major_step(ordered), 50)
+        ordered = [dict(value=v) for v in (0, 10, 30)]
+        self.assertEqual(local_reading._estimate_major_step(ordered), 10)
+
     def test_local_checks_e_only_fails_and_falls_back_to_global(self):
         # Eのみで108を検出した場合、修正できないのでfailになり全体方式へフォールバックする
         ticks = [{'angle': i * math.pi / 10} for i in range(11)]

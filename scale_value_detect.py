@@ -871,6 +871,163 @@ def is_plausible_fullscale(value, rel_tol=0.005, *, extra_mantissas=()):
     return False
 
 
+ENABLE_MAX_EDGE_RECOVERY = False  # 既定は無効（設計 §0 #4）。評価ツールの --edge-recovery で True にする
+_EDGE_LABEL_RING_TOL = 0.15       # 数字ラベルの中心距離の許容（中央値に対する比）
+_EDGE_MAX_SWEEP_DEG = 330.0       # 回復した後の 0→max の掃引角の上限
+
+
+def recover_max_edge_tick(numbers, ticks, center, max_angle_deg=12.0, *,
+                          known_min=None, known_max=None):
+    """OCRが読めたのに目盛りが欠けて対応付かなかった、max側の端の数字に目盛りを1本だけ合成する。
+
+    外挿はしない（値はOCRが読んだものだけ）。条件を1つでも満たさなければ ticks をそのまま返す。
+    known_min / known_max が両方渡された場合は非ゼロ起点に対応し、通常の12度外挿で外れても
+    候補が known_max と一致するときに限り OCR ラベル角の内挿照合で救済する。
+    """
+    if not numbers or not ticks:
+        return ticks
+
+    has_known = (known_min is not None and known_max is not None
+                 and float(known_max) > float(known_min))
+    origin = float(known_min) if has_known else 0.0
+
+    pairs = _bind_number_tick_indices(numbers, ticks, center, max_angle_deg, 4.0)
+    bound_values = {float(n['value']) for n, _index in pairs}
+    if len(bound_values) < 2:
+        return ticks
+
+    values = sorted(bound_values)
+    diffs = [values[i + 1] - values[i]
+             for i in range(len(values) - 1) if values[i + 1] - values[i] > 0]
+    if not diffs:
+        return ticks
+    step = min(diffs)
+    if step <= 0:
+        return ticks
+
+    def is_multiple(value):
+        ratio = (value - origin) / step
+        return abs(ratio - round(ratio)) <= 1e-4
+
+    anchors = [value for value in values if is_multiple(value)]
+    if len(anchors) < 2:
+        return ticks
+
+    vmax = values[-1]
+    bound_ids = {id(n) for n, _index in pairs}
+    candidates = [n for n in numbers
+                  if id(n) not in bound_ids
+                  and float(n['value']) > vmax
+                  and is_plausible_fullscale(n['value'], extra_mantissas=(1.6,))
+                  and is_multiple(float(n['value']))]
+    if has_known:
+        known_max_f = float(known_max)
+        candidates = [n for n in candidates
+                      if abs(float(n['value']) - known_max_f) <= 1e-4]
+    if not candidates:
+        return ticks
+
+    # 同じ値を2つの箱に分けて読んだ場合に1個と数える。代表はscoreが最大のもの。
+    by_value = {}
+    for n in candidates:
+        key = float(n['value'])
+        old = by_value.get(key)
+        if old is None or n.get('score', 0.0) > old.get('score', 0.0):
+            by_value[key] = n
+    if len(by_value) != 1:
+        return ticks
+    cand_value, cand = next(iter(by_value.items()))
+
+    cx, cy = center
+    label_radii = sorted(math.hypot(n['x'] - cx, n['y'] - cy) for n, _index in pairs)
+    r_lab = label_radii[len(label_radii) // 2]
+    if r_lab <= 0:
+        return ticks
+    if abs(math.hypot(cand['x'] - cx, cand['y'] - cy) - r_lab) > _EDGE_LABEL_RING_TOL * r_lab:
+        return ticks
+
+    anchor_set = set(anchors)
+    anchor_pairs = [{'value': float(n['value']), 'angle': ticks[idx]['angle']}
+                    for n, idx in pairs if float(n['value']) in anchor_set]
+    label_angle = math.atan2(cand['y'] - cy, cand['x'] - cx)
+
+    # 値昇順のアンカー間の符号付き角度差の和から走査方向を決める（CW/CCW両対応）
+    ordered_anchors = sorted(anchor_pairs, key=lambda pair: pair['value'])
+    signed = 0.0
+    for prev, curr in zip(ordered_anchors, ordered_anchors[1:]):
+        signed += ((curr['angle'] - prev['angle'] + math.pi) % (2 * math.pi)) - math.pi
+    sign = 1.0 if signed >= 0 else -1.0
+
+    predicted = _predict_angle_for_value(anchor_pairs, cand_value)
+    extrap_ok = (
+        predicted is not None
+        and abs((predicted - label_angle + math.pi) % (2 * math.pi) - math.pi)
+        <= math.radians(max_angle_deg)
+    )
+    used_known_interp = False
+    if not extrap_ok:
+        # 既知範囲の上限と一致する場合に限り、OCRラベル角の内挿照合（0→known_max弧上で中間アンカーが一致するか）を試す。
+        if not (has_known and abs(cand_value - float(known_max)) <= 1e-4
+                and abs(values[0] - origin) <= 1e-4):
+            return ticks
+        ocr_anchor_angles = {
+            float(n['value']): math.atan2(n['y'] - cy, n['x'] - cx)
+            for n, _idx in pairs if float(n['value']) in anchor_set
+        }
+        low_ocr = ocr_anchor_angles.get(origin)
+        if low_ocr is None:
+            return ticks
+        total_sweep = (sign * (label_angle - low_ocr)) % (2 * math.pi)
+        if not (0 < total_sweep <= math.radians(_EDGE_MAX_SWEEP_DEG)):
+            return ticks
+        span_val = cand_value - origin
+        if span_val <= 0:
+            return ticks
+        for aval, aangle in ocr_anchor_angles.items():
+            if abs(aval - origin) <= 1e-4:
+                continue
+            expected = low_ocr + sign * total_sweep * ((aval - origin) / span_val)
+            diff = abs((expected - aangle + math.pi) % (2 * math.pi) - math.pi)
+            if diff > math.radians(max_angle_deg):
+                return ticks
+        used_known_interp = True
+
+    def pair_angle(value):
+        for n, idx in pairs:
+            if float(n['value']) == value:
+                return ticks[idx]['angle']
+        return None
+
+    low_angle = pair_angle(values[0])
+    high_angle = pair_angle(vmax)
+    if low_angle is None or high_angle is None:
+        return ticks
+    sweep_to_high = (sign * (high_angle - low_angle)) % (2 * math.pi)
+    if sweep_to_high <= 0:
+        return ticks
+    sweep_to_cand = (sign * (label_angle - low_angle)) % (2 * math.pi)
+    if not (sweep_to_high < sweep_to_cand <= math.radians(_EDGE_MAX_SWEEP_DEG)):
+        return ticks
+
+    tick_radii = sorted(math.hypot(ticks[idx]['centroid'][0] - cx,
+                                   ticks[idx]['centroid'][1] - cy)
+                        for _n, idx in pairs)
+    r_tick = tick_radii[len(tick_radii) // 2]
+    recovered = {
+        'angle': label_angle,
+        'centroid': (cx + r_tick * math.cos(label_angle),
+                     cy + r_tick * math.sin(label_angle)),
+        'line_angle': label_angle,
+        'length': 0.0,
+        'is_major': True,
+        'synthetic': True,
+        'recovered': 'max_edge_known' if used_known_interp else 'max_edge',
+        'recovered_step': step,
+        'recovered_origin': origin,
+    }
+    return sorted(list(ticks) + [recovered], key=lambda tick: tick['angle'])
+
+
 def _is_consistent_recovery(numbers, result, center, max_angle_deg=12.0):
     """救済候補の全採用点が、既存の数字・目盛り格子と整合するか確かめる。"""
     # 圧力計の一般的な1-1.6-2.5-4-6系列も救済時だけ許す。
@@ -1073,7 +1230,7 @@ def locate_value_on_ticks(numbers, ticks, center, target_value, max_angle_deg=15
 
 
 def _run_ocr_tick(img, ticks, center, max_angle_deg, min_points, *, numbered_points_out=None,
-                  numbers=None):
+                  numbers=None, edge_recovery=None, known_min=None, known_max=None):
     """1つの（前処理済み）画像に対してOCR＋目盛り対応付けを1回実行する。"""
     if numbers is None:
         numbers = read_scale_numbers(img)
@@ -1082,12 +1239,36 @@ def _run_ocr_tick(img, ticks, center, max_angle_deg, min_points, *, numbered_poi
         numbers, ticks, center, max_angle_deg=max_angle_deg)
     ticks = extend_ticks_to_numbers(
         numbers, ticks, center, max_angle_deg=max_angle_deg)
+    # edge_recovery が None のときだけモジュール定数に従う（明示指定はスレッド安全）
+    if (ENABLE_MAX_EDGE_RECOVERY if edge_recovery is None else edge_recovery):
+        ticks = recover_max_edge_tick(
+            numbers, ticks, center, max_angle_deg=max_angle_deg,
+            known_min=known_min, known_max=known_max)
     bound = bind_numbers_to_ticks(numbers, ticks, center, max_angle_deg=max_angle_deg)
+    known_recovered = next((t for t in ticks if t.get('recovered') == 'max_edge_known'), None)
+    if known_recovered is not None:
+        r_step = known_recovered['recovered_step']
+        r_origin = known_recovered['recovered_origin']
+        filtered_bound = [
+            b for b in bound
+            if abs((float(b['value']) - r_origin) / r_step - round((float(b['value']) - r_origin) / r_step)) <= 1e-4
+        ]
+        if len(filtered_bound) >= min_points:
+            bound = filtered_bound
     n_ocr_unique = len({n['value'] for n in numbers})
     result = determine_min_max(bound, min_points=min_points,
                                n_ocr_unique=n_ocr_unique, ticks=ticks)
     if numbered_points_out is not None:
         pairs = _bind_number_tick_indices(numbers, ticks, center, max_angle_deg, 4.0)
+        if known_recovered is not None:
+            r_step = known_recovered['recovered_step']
+            r_origin = known_recovered['recovered_origin']
+            filtered_pairs = [
+                (n, idx) for n, idx in pairs
+                if abs((float(n['value']) - r_origin) / r_step - round((float(n['value']) - r_origin) / r_step)) <= 1e-4
+            ]
+            if len(filtered_pairs) >= min_points:
+                pairs = filtered_pairs
         numbered_points_out.append({
             'result': result,
             'ticks': ticks,
@@ -1216,7 +1397,7 @@ def _publish_scale_diagnostics(diagnostics, diagnostics_out, result=None):
 
 
 def _recheck_primary_scale(img, numbers, ticks, center, max_angle_deg, min_points,
-                           expanded_numbers=None):
+                           expanded_numbers=None, edge_recovery=None):
     """内側の数字列だけを読んだ疑いがある場合、拡大OCRで外側列を確かめる。"""
     if not ticks:
         return None, None, None
@@ -1257,7 +1438,8 @@ def _recheck_primary_scale(img, numbers, ticks, center, max_angle_deg, min_point
     diagnostics['candidate_values'] = [n['value'] for n in primary_numbers]
     try:
         result = _run_ocr_tick(img, ticks, center, max_angle_deg, min_points,
-                               numbers=primary_numbers, numbered_points_out=attempts)
+                               numbers=primary_numbers, numbered_points_out=attempts,
+                               edge_recovery=edge_recovery)
         if result is not None:
             diagnostics['candidate_range'] = [result['min_value'], result['max_value']]
             if _is_consistent_recovery(primary_numbers, result, center, max_angle_deg):
@@ -1270,12 +1452,16 @@ def _recheck_primary_scale(img, numbers, ticks, center, max_angle_deg, min_point
 
 
 def detect_scale_values(img, ticks, center, max_angle_deg=12.0, min_points=3,
-                        use_vlm=True, diagnostics_out=None, *, numbered_points_out=None):
+                        use_vlm=True, diagnostics_out=None, *, numbered_points_out=None,
+                        edge_recovery=None, known_min=None, known_max=None,
+                        precomputed_numbers=None):
     """通常の目盛り同定が失敗した場合だけ、QR板を除いた画像で再試行する。"""
     result = _detect_scale_values(
         img, ticks, center, max_angle_deg, min_points, use_vlm=use_vlm,
         diagnostics_out=diagnostics_out,
-        numbered_points_out=numbered_points_out)
+        numbered_points_out=numbered_points_out,
+        edge_recovery=edge_recovery, known_min=known_min, known_max=known_max,
+        precomputed_numbers=precomputed_numbers)
     if result is not None:
         return result
     masked = _mask_qr_for_ocr(img)
@@ -1286,7 +1472,8 @@ def detect_scale_values(img, ticks, center, max_angle_deg=12.0, min_points=3,
     retry_points = {} if numbered_points_out is not None else None
     result = _detect_scale_values(
         masked, ticks, center, max_angle_deg, min_points, use_vlm=use_vlm,
-        diagnostics_out=retry_diagnostics, numbered_points_out=retry_points)
+        diagnostics_out=retry_diagnostics, numbered_points_out=retry_points,
+        edge_recovery=edge_recovery, known_min=known_min, known_max=known_max)
     if result is None or not _is_consistent_recovery(
             read_scale_numbers(masked), result, center, max_angle_deg):
         return None
@@ -1297,8 +1484,13 @@ def detect_scale_values(img, ticks, center, max_angle_deg=12.0, min_points=3,
     return result
 
 
+detect_scale_values._accepts_precomputed_numbers = True
+
+
 def _detect_scale_values(img, ticks, center, max_angle_deg=12.0, min_points=3,
-                         use_vlm=True, diagnostics_out=None, *, numbered_points_out=None):
+                         use_vlm=True, diagnostics_out=None, *, numbered_points_out=None,
+                         edge_recovery=None, known_min=None, known_max=None,
+                         precomputed_numbers=None):
     """
     元画像と、CLAHE（コントラスト強調）を適用した複数のバリアントそれぞれで
     OCR＋目盛り対応付けを行い、min/maxの判定が一致するかをクロスチェックする。
@@ -1324,12 +1516,19 @@ def _detect_scale_values(img, ticks, center, max_angle_deg=12.0, min_points=3,
     前提である「独立した複数条件での再現性確認」が崩れてしまうため）。
     """
     variant_images = [img, tick_detect.apply_clahe(img, 1.5), tick_detect.apply_clahe(img, 2.5)]
+    # 同一の元画像に対するOCR結果を共有し、input_ticks / original / 後段参照での重複実行を避ける。
+    orig_numbers = precomputed_numbers if precomputed_numbers is not None else read_scale_numbers(img)
 
     results = []
     point_attempts = []
     point_kwargs = {'numbered_points_out': point_attempts} if numbered_points_out is not None else {}
+    point_kwargs['edge_recovery'] = edge_recovery
+    if known_min is not None and known_max is not None:
+        point_kwargs['known_min'] = known_min
+        point_kwargs['known_max'] = known_max
     try:
-        result = _run_ocr_tick(img, ticks, center, max_angle_deg, min_points, **point_kwargs)
+        result = _run_ocr_tick(img, ticks, center, max_angle_deg, min_points,
+                               numbers=orig_numbers, **point_kwargs)
         if result is not None:
             result['label'] = 'input_ticks'
             results.append(result)
@@ -1339,7 +1538,10 @@ def _detect_scale_values(img, ticks, center, max_angle_deg=12.0, min_points=3,
     for label, variant_img in zip(('original', 'clahe1.5', 'clahe2.5'), variant_images):
         try:
             variant_ticks = tick_detect.detect_scale_ticks(variant_img, center)
-            result = _run_ocr_tick(variant_img, variant_ticks, center, max_angle_deg, min_points, **point_kwargs)
+            var_kwargs = dict(point_kwargs)
+            if label == 'original':
+                var_kwargs['numbers'] = orig_numbers
+            result = _run_ocr_tick(variant_img, variant_ticks, center, max_angle_deg, min_points, **var_kwargs)
         except Exception:
             result = None
         if result is not None:
@@ -1348,7 +1550,7 @@ def _detect_scale_values(img, ticks, center, max_angle_deg=12.0, min_points=3,
 
     agreed = _find_agreeing_result(results, center)
 
-    numbers = read_scale_numbers(img)
+    numbers = orig_numbers
     # 範囲未確定時の救済にも、同じ対応付けと格子整合のふるいを通す。
     local_numbers = None
     if not results:
@@ -1364,7 +1566,8 @@ def _detect_scale_values(img, ticks, center, max_angle_deg=12.0, min_points=3,
         except Exception:
             pass
     primary_diagnostics, primary_result, primary_points = _recheck_primary_scale(
-        img, numbers, ticks, center, max_angle_deg, min_points, expanded_numbers=local_numbers)
+        img, numbers, ticks, center, max_angle_deg, min_points, expanded_numbers=local_numbers,
+        edge_recovery=edge_recovery)
     if primary_result is not None:
         primary_result.update(source='ocr_tick', is_confident=False, label='primary_band')
         results.append(primary_result)
