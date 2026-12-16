@@ -81,7 +81,7 @@ class TestSelectIndicatorCandidate(unittest.TestCase):
         self.assertEqual(chosen, red_line)
 
     def test_support_ignores_same_direction_non_red_edge_of_red_needle(self):
-        """赤針と同方向（10度以内）の非赤候補は競合とみなさず最長の赤を維持する。"""
+        """赤針と同方向（10度以内）の非赤候補だけに支持があっても、競合から除外して最長の赤を維持する。"""
         img = np.zeros((240, 240, 3), dtype=np.uint8)
         center = (120, 120)
         red_line = (120, 120, 220, 120)
@@ -89,8 +89,9 @@ class TestSelectIndicatorCandidate(unittest.TestCase):
         cv2.line(img, red_line[:2], red_line[2:], (0, 0, 255), 5)
         cv2.line(img, same_dir_non_red[:2], same_dir_non_red[2:], (255, 255, 255), 3)
 
+        # 赤針(y=120)にはエッジを置かず、同方向の非赤線(y=124..126)だけに長い支持を置く。
         edges = np.zeros((240, 240), dtype=np.uint8)
-        edges[120:127, 130:210] = 255
+        edges[125, 130:205] = 255
 
         chosen = select_indicator_candidate(
             img, [red_line, same_dir_non_red],
@@ -98,26 +99,59 @@ class TestSelectIndicatorCandidate(unittest.TestCase):
         )
         self.assertEqual(chosen, red_line)
 
-    def test_support_keeps_longest_when_diff_below_margin_and_ignores_beyond_stop(self):
-        """支持長の差が閾値未満なら最長Hough候補を維持し、目盛り帯以遠のエッジは無視する。"""
+    def test_support_keeps_longest_below_margin_and_switches_at_exact_margin(self):
+        """差が閾値未満なら最長を維持し、stop境界以遠のエッジは無視、ちょうど閾値で切り替わる。"""
         img = np.zeros((240, 240, 3), dtype=np.uint8)
         center = (120, 120)
         red_line = (120, 120, 220, 120)
-        non_red_line = (120, 120, 120, 30)
+        non_red_line = (120, 120, 120, 20)
         cv2.line(img, red_line[:2], red_line[2:], (0, 0, 255), 5)
         cv2.line(img, non_red_line[:2], non_red_line[2:], (255, 255, 255), 5)
 
+        # bounds=(10, 60): span=50, margin=3。両者とも r=10..59 を連続支持し、非赤は stop=60 以遠にも連続延長。
         edges = np.zeros((240, 240), dtype=np.uint8)
-        # 両者とも r=10..60（長さ50）で支持。非赤は r=61..62(+2 < margin=4) と stop=90 以遠にエッジあり
         edges[120, 130:180] = 255
-        edges[58:111, 120] = 255
-        edges[10:30, 120] = 255
-
-        chosen = select_indicator_candidate(
+        edges[20:111, 120] = 255  # r=10..100 まで途切れず連続（stop=60以遠を無視しないと勝つ）
+        chosen_equal = select_indicator_candidate(
             img, [red_line, non_red_line],
-            center=center, edges=edges, support_bounds=(10, 90),
+            center=center, edges=edges, support_bounds=(10, 60),
         )
-        self.assertEqual(chosen, red_line)
+        self.assertEqual(chosen_equal, red_line)
+
+        # 赤を r=10..56 (支持47)、非赤を r=10..59 (支持50、差=3==margin) にすると切り替わる。
+        edges[120, 177:180] = 0
+        chosen_exact = select_indicator_candidate(
+            img, [red_line, non_red_line],
+            center=center, edges=edges, support_bounds=(10, 60),
+        )
+        self.assertEqual(chosen_exact, non_red_line)
+
+    def test_support_tie_breaker_is_independent_of_candidate_order(self):
+        """対抗候補が支持長で同点のとき、並び順にかかわらず長い候補を決定的に選ぶ。"""
+        img = np.zeros((240, 240, 3), dtype=np.uint8)
+        center = (120, 120)
+        red_line = (120, 120, 220, 120)         # 最長(100)だが支持なし
+        short_non_red = (120, 120, 120, 60)     # 上向き・長さ60
+        long_non_red = (120, 120, 120, 200)     # 下向き・長さ80（赤線と直交）
+        cv2.line(img, red_line[:2], red_line[2:], (0, 0, 255), 5)
+        cv2.line(img, short_non_red[:2], short_non_red[2:], (255, 255, 255), 5)
+        cv2.line(img, long_non_red[:2], long_non_red[2:], (255, 255, 255), 5)
+
+        edges = np.zeros((240, 240), dtype=np.uint8)
+        # 両非赤候補とも r=10..59 で同点支持(50)
+        edges[61:111, 120] = 255
+        edges[130:180, 120] = 255
+
+        c1 = select_indicator_candidate(
+            img, [red_line, short_non_red, long_non_red],
+            center=center, edges=edges, support_bounds=(10, 60),
+        )
+        c2 = select_indicator_candidate(
+            img, [red_line, long_non_red, short_non_red],
+            center=center, edges=edges, support_bounds=(10, 60),
+        )
+        self.assertEqual(c1, long_non_red)
+        self.assertEqual(c2, long_non_red)
 
 
 if __name__ == '__main__':

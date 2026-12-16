@@ -65,8 +65,8 @@ def _support_length(edges, center, axis, far, start, stop, gap):
     return int(last + 1)
 
 
-def _valid_support_bounds(edges, support_bounds):
-    if support_bounds is None or len(support_bounds) != 2:
+def _valid_support_bounds(support_bounds):
+    if not isinstance(support_bounds, (tuple, list)) or len(support_bounds) != 2:
         return None
     start, stop = int(support_bounds[0]), int(support_bounds[1])
     if start < 0 or stop <= start:
@@ -87,11 +87,12 @@ def _select_by_support(hsv, candidates, longest, center, edges, bounds):
     longest_support = _support_length(edges, origin, axis, far, start, stop, gap)
 
     best_rival = None
-    best_rival_support = -1
+    best_rival_key = None
     cos_same_dir = math.cos(math.radians(10))
 
     for line in candidates:
-        if _line_length(line) == 0:
+        line_len = _line_length(line)
+        if line_len == 0:
             continue
         other_axis, other_far = _outward(line, origin)
         if abs(np.dot(axis, other_axis)) >= cos_same_dir:
@@ -99,13 +100,15 @@ def _select_by_support(hsv, candidates, longest, center, edges, bounds):
         if _is_red_candidate(hsv, line) == is_red:
             continue
         length = _support_length(edges, origin, other_axis, other_far, start, stop, gap)
-        if length > best_rival_support:
+        # 同点時は線分長・座標で決定的に選び、候補の並び順に依存させない。
+        key = (length, line_len, line)
+        if best_rival_key is None or key > best_rival_key:
             best_rival = line
-            best_rival_support = length
+            best_rival_key = key
 
     if best_rival is None:
         return None
-    if best_rival_support >= longest_support + margin:
+    if best_rival_key[0] >= longest_support + margin:
         return best_rival
     return longest
 
@@ -127,7 +130,7 @@ def select_indicator_candidate(img, candidates, *, center=None, edges=None, supp
     longest = max(normalized, key=_line_length)
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
 
-    bounds = _valid_support_bounds(edges, support_bounds) if (center is not None and edges is not None) else None
+    bounds = _valid_support_bounds(support_bounds) if (center is not None and edges is not None) else None
     if bounds is not None:
         supported_choice = _select_by_support(hsv, normalized, longest, center, edges, bounds)
         if supported_choice is not None:
