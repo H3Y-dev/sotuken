@@ -1,6 +1,30 @@
 import cv2
 import scale_value_detect
 
+def normalize_orientation_with_numbers(img, min_margin=2):
+    """
+    4方向でOCRを試し、採用方向の画像・角度・件数・OCR結果リストを返す。
+    採用方向のOCR結果を後段へ引き継ぐことで、同一画像への重複OCRを防ぐ。
+    """
+    counts = {}
+    ocr_by_angle = {}
+    for angle in (0, 90, 180, 270):
+        rotated = _rotate(img, angle)
+        results = scale_value_detect.read_scale_numbers(rotated)
+        ocr_by_angle[angle] = results if results else []
+        counts[angle] = len(ocr_by_angle[angle])
+
+    zero_count = counts[0]
+    best_angle = 0
+    best_count = zero_count
+    for angle in (90, 180, 270):
+        if counts[angle] >= zero_count + min_margin and counts[angle] > best_count:
+            best_count = counts[angle]
+            best_angle = angle
+
+    return _rotate(img, best_angle), best_angle, best_count, zero_count, ocr_by_angle[best_angle]
+
+
 def normalize_orientation(img, min_margin=2):
     """
     画像を0度・90度・180度・270度回転させてOCRを試し、
@@ -16,21 +40,12 @@ def normalize_orientation(img, min_margin=2):
     戻り値:
         (直した画像, 採用した角度, 採用した角度での検出数, 0度での検出数)
     """
-    counts = {}
-    for angle in (0, 90, 180, 270):
-        rotated = _rotate(img, angle)
-        results = scale_value_detect.read_scale_numbers(rotated)
-        counts[angle] = len(results) if results else 0
+    rotated, best_angle, best_count, zero_count, _ = normalize_orientation_with_numbers(
+        img, min_margin=min_margin)
+    return rotated, best_angle, best_count, zero_count
 
-    zero_count = counts[0]
-    best_angle = 0
-    best_count = zero_count
-    for angle in (90, 180, 270):
-        if counts[angle] >= zero_count + min_margin and counts[angle] > best_count:
-            best_count = counts[angle]
-            best_angle = angle
 
-    return _rotate(img, best_angle), best_angle, best_count, zero_count
+normalize_orientation._supports_numbers_cache = True
 
 def _rotate(img, angle):
     """画像を指定した角度だけ回転させる。0度はそのまま返す。"""

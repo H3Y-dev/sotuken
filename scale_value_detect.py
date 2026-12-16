@@ -1453,13 +1453,15 @@ def _recheck_primary_scale(img, numbers, ticks, center, max_angle_deg, min_point
 
 def detect_scale_values(img, ticks, center, max_angle_deg=12.0, min_points=3,
                         use_vlm=True, diagnostics_out=None, *, numbered_points_out=None,
-                        edge_recovery=None, known_min=None, known_max=None):
+                        edge_recovery=None, known_min=None, known_max=None,
+                        precomputed_numbers=None):
     """通常の目盛り同定が失敗した場合だけ、QR板を除いた画像で再試行する。"""
     result = _detect_scale_values(
         img, ticks, center, max_angle_deg, min_points, use_vlm=use_vlm,
         diagnostics_out=diagnostics_out,
         numbered_points_out=numbered_points_out,
-        edge_recovery=edge_recovery, known_min=known_min, known_max=known_max)
+        edge_recovery=edge_recovery, known_min=known_min, known_max=known_max,
+        precomputed_numbers=precomputed_numbers)
     if result is not None:
         return result
     masked = _mask_qr_for_ocr(img)
@@ -1482,9 +1484,13 @@ def detect_scale_values(img, ticks, center, max_angle_deg=12.0, min_points=3,
     return result
 
 
+detect_scale_values._accepts_precomputed_numbers = True
+
+
 def _detect_scale_values(img, ticks, center, max_angle_deg=12.0, min_points=3,
                          use_vlm=True, diagnostics_out=None, *, numbered_points_out=None,
-                         edge_recovery=None, known_min=None, known_max=None):
+                         edge_recovery=None, known_min=None, known_max=None,
+                         precomputed_numbers=None):
     """
     元画像と、CLAHE（コントラスト強調）を適用した複数のバリアントそれぞれで
     OCR＋目盛り対応付けを行い、min/maxの判定が一致するかをクロスチェックする。
@@ -1510,6 +1516,8 @@ def _detect_scale_values(img, ticks, center, max_angle_deg=12.0, min_points=3,
     前提である「独立した複数条件での再現性確認」が崩れてしまうため）。
     """
     variant_images = [img, tick_detect.apply_clahe(img, 1.5), tick_detect.apply_clahe(img, 2.5)]
+    # 同一の元画像に対するOCR結果を共有し、input_ticks / original / 後段参照での重複実行を避ける。
+    orig_numbers = precomputed_numbers if precomputed_numbers is not None else read_scale_numbers(img)
 
     results = []
     point_attempts = []
@@ -1519,7 +1527,8 @@ def _detect_scale_values(img, ticks, center, max_angle_deg=12.0, min_points=3,
         point_kwargs['known_min'] = known_min
         point_kwargs['known_max'] = known_max
     try:
-        result = _run_ocr_tick(img, ticks, center, max_angle_deg, min_points, **point_kwargs)
+        result = _run_ocr_tick(img, ticks, center, max_angle_deg, min_points,
+                               numbers=orig_numbers, **point_kwargs)
         if result is not None:
             result['label'] = 'input_ticks'
             results.append(result)
@@ -1529,7 +1538,10 @@ def _detect_scale_values(img, ticks, center, max_angle_deg=12.0, min_points=3,
     for label, variant_img in zip(('original', 'clahe1.5', 'clahe2.5'), variant_images):
         try:
             variant_ticks = tick_detect.detect_scale_ticks(variant_img, center)
-            result = _run_ocr_tick(variant_img, variant_ticks, center, max_angle_deg, min_points, **point_kwargs)
+            var_kwargs = dict(point_kwargs)
+            if label == 'original':
+                var_kwargs['numbers'] = orig_numbers
+            result = _run_ocr_tick(variant_img, variant_ticks, center, max_angle_deg, min_points, **var_kwargs)
         except Exception:
             result = None
         if result is not None:
@@ -1538,7 +1550,7 @@ def _detect_scale_values(img, ticks, center, max_angle_deg=12.0, min_points=3,
 
     agreed = _find_agreeing_result(results, center)
 
-    numbers = read_scale_numbers(img)
+    numbers = orig_numbers
     # 範囲未確定時の救済にも、同じ対応付けと格子整合のふるいを通す。
     local_numbers = None
     if not results:

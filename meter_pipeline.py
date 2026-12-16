@@ -177,9 +177,9 @@ def _detect_center(img):
     return None, None
 
 
-def read_meter(img, use_vlm=True, *, local_read=True, local_checks=(), needle_angle='segment',
+def read_meter(img, use_vlm=False, *, local_read=True, local_checks=(), needle_angle='segment',
                rectify=False, rectify_oblique=None, edge_recovery=False,
-               pose_model=None, pose_mode='check', vlm_check=False,
+               pose_model=None, pose_mode='check', vlm_check=False, vlm_crop=False,
                known_min=None, known_max=None):
     """
     画像1枚を自動で読み取る。
@@ -260,8 +260,8 @@ def read_meter(img, use_vlm=True, *, local_read=True, local_checks=(), needle_an
                       local_checks={check: 'off' for check in 'EBCD'},
                       needle_confidence=None, needle_angle_source=needle_angle)
 
-    # ── 盤面のクロップ（失敗しても元画像で続行する） ──
-    if use_vlm:
+    # ── 盤面のクロップ（オプトイン。既定オフでVLMクロップの遅延・誤切り出しを避ける） ──
+    if use_vlm and vlm_crop:
         try:
             bbox = vlm_scale_value.detect_meter_bbox(img)
             if bbox is not None:
@@ -274,11 +274,15 @@ def read_meter(img, use_vlm=True, *, local_read=True, local_checks=(), needle_an
 
     # ── 向きの正規化（90度単位の回転を検出して直す） ──
     # 4方向でOCRを試し、一番多く数字が読めた向きを採用する。
-    # 中心点検出より前に行う必要がある（回転したままだと目盛りの
-    # 角度配置自体がずれ、中心・目盛り検出の前提が崩れるため）。
+    # 採用方向のOCR結果を保持し、正円化で画像が変わらなければ後段へ引き継ぐ。
+    orientation_numbers = None
     try:
-        img, orientation_angle, _best_count, _zero_count = (
-            orientation.normalize_orientation(img))
+        if getattr(orientation.normalize_orientation, '_supports_numbers_cache', False) is True:
+            img, orientation_angle, _best_count, _zero_count, orientation_numbers = (
+                orientation.normalize_orientation_with_numbers(img))
+        else:
+            img, orientation_angle, _best_count, _zero_count = (
+                orientation.normalize_orientation(img))
         result['orientation_angle'] = orientation_angle
     except Exception:
         pass
@@ -287,6 +291,8 @@ def read_meter(img, use_vlm=True, *, local_read=True, local_checks=(), needle_an
     if rectify:
         try:
             img, rectify_info = oblique_rectify.rectify(img)
+            if rectify_info.get('applied'):
+                orientation_numbers = None
         except Exception:
             rectify_info = {'applied': False, 'reason': 'error'}
         result['rectify'] = rectify_info
@@ -340,6 +346,9 @@ def read_meter(img, use_vlm=True, *, local_read=True, local_checks=(), needle_an
     if edge_recovery and known_min is not None and known_max is not None:
         scale_kwargs['known_min'] = known_min
         scale_kwargs['known_max'] = known_max
+    if (orientation_numbers is not None
+            and getattr(scale_value_detect.detect_scale_values, '_accepts_precomputed_numbers', False) is True):
+        scale_kwargs['precomputed_numbers'] = orientation_numbers
     try:
         scale = scale_value_detect.detect_scale_values(
             img, ticks, center, use_vlm=use_vlm,
