@@ -36,12 +36,87 @@ def _is_red_candidate(hsv, line):
     return float(np.count_nonzero(red & sampled)) / np.count_nonzero(sampled) >= 0.08
 
 
-def select_indicator_candidate(img, candidates):
+def _outward(line, center):
+    p, q = np.asarray(line, dtype=float).reshape(2, 2)
+    origin = np.asarray(center, dtype=float)
+    far = p if np.linalg.norm(p - origin) > np.linalg.norm(q - origin) else q
+    axis = (q - p) / _line_length(line)
+    return (-axis if np.dot(far - origin, axis) < 0 else axis), far
+
+
+def _support_length(edges, center, axis, far, start, stop, gap):
+    normal = np.array([-axis[1], axis[0]])
+    offset = np.dot(far - center, normal)
+    radii = np.arange(start, stop)
+    points = center + radii[:, None] * axis + offset * normal
+    strip = points[:, None, :] + np.arange(-2, 3)[None, :, None] * normal
+    x, y = np.rint(strip).astype(int).transpose(2, 0, 1)
+    h, w = edges.shape
+    valid = (0 <= x) & (x < w) & (0 <= y) & (y < h)
+    supported = np.any(
+        valid & (edges[y.clip(0, h - 1), x.clip(0, w - 1)] > 0), axis=1
+    )
+
+    last = -1
+    for index in np.flatnonzero(supported):
+        if index - last - 1 > gap:
+            break
+        last = index
+    return int(last + 1)
+
+
+def _valid_support_bounds(edges, support_bounds):
+    if support_bounds is None or len(support_bounds) != 2:
+        return None
+    start, stop = int(support_bounds[0]), int(support_bounds[1])
+    if start < 0 or stop <= start:
+        return None
+    return start, stop
+
+
+def _select_by_support(hsv, candidates, longest, center, edges, bounds):
+    if _line_length(longest) == 0:
+        return None
+    origin = np.asarray(center, dtype=float)
+    start, stop = bounds
+    axis, far = _outward(longest, origin)
+    is_red = _is_red_candidate(hsv, longest)
+    span = stop - start
+    gap = max(2, round(span * 0.02))
+    margin = max(3, math.ceil(span * 0.05))
+    longest_support = _support_length(edges, origin, axis, far, start, stop, gap)
+
+    best_rival = None
+    best_rival_support = -1
+    cos_same_dir = math.cos(math.radians(10))
+
+    for line in candidates:
+        if _line_length(line) == 0:
+            continue
+        other_axis, other_far = _outward(line, origin)
+        if abs(np.dot(axis, other_axis)) >= cos_same_dir:
+            continue
+        if _is_red_candidate(hsv, line) == is_red:
+            continue
+        length = _support_length(edges, origin, other_axis, other_far, start, stop, gap)
+        if length > best_rival_support:
+            best_rival = line
+            best_rival_support = length
+
+    if best_rival is None:
+        return None
+    if best_rival_support >= longest_support + margin:
+        return best_rival
+    return longest
+
+
+def select_indicator_candidate(img, candidates, *, center=None, edges=None, support_bounds=None):
     """
     針候補から指示針を選ぶ。
 
-    候補が1本なら色を見ずに返す。複数候補では赤くない候補を優先し、
-    赤以外が無ければ赤針だけの計器とみなして従来どおり最長候補を返す。
+    候補が1本なら色を見ずに返す。support_bounds が指定され赤・非赤が別方向で
+    競合するときは中心から外向きの連続支持区間で比較し、未指定時は従来どおり
+    赤くない候補を優先する。
     """
     normalized = [tuple(int(v) for v in line) for line in candidates]
     if not normalized:
@@ -51,6 +126,13 @@ def select_indicator_candidate(img, candidates):
 
     longest = max(normalized, key=_line_length)
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+
+    bounds = _valid_support_bounds(edges, support_bounds) if (center is not None and edges is not None) else None
+    if bounds is not None:
+        supported_choice = _select_by_support(hsv, normalized, longest, center, edges, bounds)
+        if supported_choice is not None:
+            return supported_choice
+
     if not _is_red_candidate(hsv, longest):
         return longest
 

@@ -283,7 +283,7 @@ def calibration_to_ratios(calibration_angles, theta_zero, theta_full, tick_angle
     return result
 
 
-def detect_needle(img, center):
+def detect_needle(img, center, *, support_bounds=None):
     """
     中心を通る直線のうち最も長いものを針とみなして検出する。
 
@@ -321,7 +321,13 @@ def detect_needle(img, center):
                 continue
             candidates.append((int(x1), int(y1), int(x2), int(y2)))
 
-    needle_line = select_indicator_candidate(img, candidates)
+    needle_line = select_indicator_candidate(
+        img,
+        candidates,
+        center=center,
+        edges=edges,
+        support_bounds=support_bounds,
+    )
 
     if needle_line is None:
         return None
