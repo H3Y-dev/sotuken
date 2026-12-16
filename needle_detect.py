@@ -11,7 +11,7 @@ def _line_length(line):
     return math.hypot(x2 - x1, y2 - y1)
 
 
-def _is_red_candidate(hsv, line):
+def _is_red_candidate(hsv, line, *, min_saturation=100, min_fraction=0.08):
     """線分周辺で赤色が十分な割合を占めるかを返す。"""
     h, w = hsv.shape[:2]
     x1, y1, x2, y2 = line
@@ -27,13 +27,13 @@ def _is_red_candidate(hsv, line):
     saturation = hsv[:, :, 1]
     value = hsv[:, :, 2]
     # OpenCVのHは0〜179（1単位=2度）。赤は0度をまたぐため0〜10/170〜179
-    # （±20度）とし、S>=100（約39%）で白・黒・灰色を除外する。V>=50は
+    # （±20度）とし、S>=min_saturationで白・黒・灰色を除外する。V>=50は
     # 暗部の色相ノイズを除きつつ、暗い赤塗装は残すための下限である。
     red = (((hue <= 10) | (hue >= 170)) &
-           (saturation >= 100) & (value >= 50))
+           (saturation >= min_saturation) & (value >= 50))
     # 5px幅の標本帯では細い針でも赤画素が帯全体の約1割になる。8%未満なら
     # 赤い文字や圧縮ノイズの偶然の混入として扱う。
-    return float(np.count_nonzero(red & sampled)) / np.count_nonzero(sampled) >= 0.08
+    return float(np.count_nonzero(red & sampled)) / np.count_nonzero(sampled) >= min_fraction
 
 
 def _outward(line, center):
@@ -135,6 +135,29 @@ def select_indicator_candidate(img, candidates, *, center=None, edges=None, supp
         supported_choice = _select_by_support(hsv, normalized, longest, center, edges, bounds)
         if supported_choice is not None:
             return supported_choice
+
+    # 低彩度の赤い置き針（S>=100では赤判定をすり抜けるが S>=75 で25%以上赤）が
+    # 最長候補になった場合、中心付近から別方向に伸びる高彩度赤針または非赤針を優先する。
+    longest_length = _line_length(longest)
+    if (bounds is None and center is not None and longest_length > 0
+            and not _is_red_candidate(hsv, longest)
+            and _is_red_candidate(hsv, longest, min_saturation=75, min_fraction=0.25)):
+        origin = np.asarray(center, dtype=float)
+        longest_axis, _ = _outward(longest, origin)
+        same_direction = math.cos(math.radians(10))
+
+        for line in sorted(normalized, key=lambda l: (_line_length(l), l), reverse=True):
+            if _line_length(line) < 0.65 * longest_length:
+                break
+            endpoints = np.asarray(line, dtype=float).reshape(2, 2)
+            if np.linalg.norm(endpoints - origin, axis=1).min() > 0.30 * longest_length:
+                continue
+            axis, _ = _outward(line, origin)
+            if np.dot(axis, longest_axis) >= same_direction:
+                continue
+            if (_is_red_candidate(hsv, line)
+                    or not _is_red_candidate(hsv, line, min_saturation=75)):
+                return line
 
     if not _is_red_candidate(hsv, longest):
         return longest

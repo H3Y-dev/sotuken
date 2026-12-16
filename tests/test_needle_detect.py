@@ -153,6 +153,46 @@ class TestSelectIndicatorCandidate(unittest.TestCase):
         self.assertEqual(c1, long_non_red)
         self.assertEqual(c2, long_non_red)
 
+    def test_low_sat_red_max_hand_switches_to_shorter_high_sat_red_indicator(self):
+        """低彩度の赤い置き針（最長）より、別方向の高彩度の赤い指示針（約84%長）を選ぶ。"""
+        img = np.zeros((260, 260, 3), dtype=np.uint8)
+        center = (130, 130)
+        low_sat_red = (130, 130, 240, 130)     # 長さ110、HSV S≈85 (BGR: 120, 120, 180)
+        high_sat_red = (130, 130, 38, 130)     # 長さ92 (83.6%)、HSV S=255 (BGR: 0, 0, 220)
+        cv2.line(img, low_sat_red[:2], low_sat_red[2:], (120, 120, 180), 5)
+        cv2.line(img, high_sat_red[:2], high_sat_red[2:], (0, 0, 220), 5)
+
+        chosen = select_indicator_candidate(img, [low_sat_red, high_sat_red], center=center)
+        self.assertEqual(chosen, high_sat_red)
+
+    def test_low_sat_red_max_hand_switches_to_shorter_black_indicator(self):
+        """低彩度の赤い置き針（最長）より、別方向の黒い指示針（約84%長）を選ぶ。"""
+        img = np.full((260, 260, 3), 240, dtype=np.uint8)
+        center = (130, 130)
+        low_sat_red = (130, 130, 240, 130)     # 長さ110、S≈85
+        black_indicator = (130, 130, 38, 130)  # 長さ92 (83.6%)、黒
+        cv2.line(img, low_sat_red[:2], low_sat_red[2:], (120, 120, 180), 5)
+        cv2.line(img, black_indicator[:2], black_indicator[2:], (20, 20, 20), 5)
+
+        chosen = select_indicator_candidate(img, [low_sat_red, black_indicator], center=center)
+        self.assertEqual(chosen, black_indicator)
+
+    def test_low_sat_red_kept_when_only_same_dir_or_far_from_center(self):
+        """低彩度赤針のみで同方向輪郭や中心から離れた線しかない場合は赤針を保持する。"""
+        img = np.full((260, 260, 3), 240, dtype=np.uint8)
+        center = (130, 130)
+        low_sat_red = (130, 130, 240, 130)      # 長さ110
+        same_dir_edge = (130, 130, 225, 136)    # 約3.6度（同方向）
+        far_line = (10, 20, 100, 20)            # 中心から離れている
+        cv2.line(img, low_sat_red[:2], low_sat_red[2:], (120, 120, 180), 5)
+        cv2.line(img, same_dir_edge[:2], same_dir_edge[2:], (20, 20, 20), 3)
+        cv2.line(img, far_line[:2], far_line[2:], (20, 20, 20), 5)
+
+        chosen = select_indicator_candidate(
+            img, [low_sat_red, same_dir_edge, far_line], center=center
+        )
+        self.assertEqual(chosen, low_sat_red)
+
 
 if __name__ == '__main__':
     unittest.main()
