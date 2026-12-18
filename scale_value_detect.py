@@ -871,6 +871,8 @@ def is_plausible_fullscale(value, rel_tol=0.005, *, extra_mantissas=()):
     return False
 
 
+ENABLE_MAX_TICK_EXTENSION = True  # 最大ラベル読み落としの主目盛り補完（評価で切替）
+_MAX_EXTENSION_SWEEP_DEG = 300.0  # 補完後の0点→最大の掃引角の上限（丸型は通常270°）
 _CONFUSED_WITH_ZERO = '869'  # OCRが「0」と取り違えやすい数字
 
 
@@ -1203,6 +1205,31 @@ def determine_min_max(bound_pairs, min_points=3, n_ocr_unique=None, ticks=None):
                     'tick': {'centroid': candidate_pt},
                 }
                 used_tick_points.add(candidate_pt)
+
+            # 最大ラベルの読み落とし（0〜60 を 0〜40 と決めて針が端に張り付く等）も
+            # 同じ条件で1本ずつ補完する（2026-12-18、正面の t60/tneg 系の失敗）。
+            if ENABLE_MAX_TICK_EXTENSION:
+                # 採用済みの数字の並びから1単位あたりの角度を出し、延長後の
+                # 0点→最大の掃引角が _MAX_EXTENSION_SWEEP_DEG を超えるなら延ばさない
+                # （0〜150 の計器で、一周回った0付近の目盛りを200と取り違える）。
+                obs_sweep = sum((b['angle'] - a['angle']) % (2 * math.pi)
+                                for a, b in zip(survivors, survivors[1:]))
+                obs_span = abs(survivors[-1]['value'] - survivors[0]['value'])
+                rad_per_unit = obs_sweep / obs_span if obs_span else None
+                for _index in range(max_extension_steps):
+                    candidate_value = full_pair['value'] + step
+                    if (rad_per_unit is None or rad_per_unit * (candidate_value - zero_pair['value'])
+                            > math.radians(_MAX_EXTENSION_SWEEP_DEG)):
+                        break
+                    candidate_pt = locate_value_by_extrapolation(
+                        survivors, ticks, candidate_value)
+                    if candidate_pt is None or candidate_pt in used_tick_points:
+                        break
+                    full_pair = {
+                        'value': candidate_value,
+                        'tick': {'centroid': candidate_pt},
+                    }
+                    used_tick_points.add(candidate_pt)
 
     return {
         'zero_pt': (int(round(zero_pair['tick']['centroid'][0])),
