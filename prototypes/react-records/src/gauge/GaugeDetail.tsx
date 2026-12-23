@@ -139,7 +139,7 @@ function MeterCard({ m, id, number, onPhoto }: { m: MeterResult; id: string; num
 
       <p className="flex flex-wrap gap-x-4 text-steel">
         {m.correctedValue != null && <span>訂正値 <strong>{m.correctedValue}</strong>{unit ? ` ${unit}` : ""}</span>}
-        {m.previousValue != null && <span>前回 {m.previousValue}{unit ? ` ${unit}` : ""} {m.value != null ? `／ 差 ${Number((m.value - m.previousValue).toPrecision(10))}` : ""}</span>}
+        {m.previousValue != null && <span>前回 {formatValue(m.previousValue, m.scale?.[1])}{unit ? ` ${unit}` : ""} {m.value != null ? `／ 差 ${formatValue(m.value - m.previousValue, m.scale?.[1])}` : ""}</span>}
         <span>出所 {m.sources.length ? m.sources.map((s) => SOURCE_LABEL[s]).join("・") : "なし"}</span>
         <span>撮影 <span className="g-num">{time(m.capturedAt)}</span></span>
         {m.photos > 1 && <span>写真 {m.photos}枚</span>}
