@@ -237,7 +237,8 @@ class PCAPI:
                 response = conn.getresponse()
                 body = json.loads(response.read(1024 * 1024))
                 if response.status == 409:
-                    raise APIError(409, 'owner_conflict')
+                    code = 'pairing_active' if isinstance(body, dict) and body.get('error') == 'pairing_active' else 'owner_conflict'
+                    raise APIError(409, code)
                 if response.status != 200:
                     raise APIError(503, 'owner_unavailable')
                 return body

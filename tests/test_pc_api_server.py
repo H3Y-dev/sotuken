@@ -298,7 +298,9 @@ class ServerTests(unittest.TestCase):
                 self.assertPairingShape(active, active=True)
                 self.assertEqual((active['payload'], active['expires_at'], active['remaining_seconds']),
                                  ('SOTUKEN-PAIR:sample', 123, 10))
-                self.assertEqual(self.request('/api/v1/pairing','POST',headers=json_hdr,body='{}')[0],409)
+                conflict = self.request('/api/v1/pairing','POST',headers=json_hdr,body='{}')
+                self.assertEqual(conflict[0], 409)
+                self.assertEqual(conflict[1]['error']['code'], 'pairing_active')
                 self.assertEqual(self.request('/api/v1/pairing','POST',headers=json_hdr,body='{"url":"evil"}')[0],400)
                 self.assertEqual(self.request('/api/v1/pairing','DELETE',headers=json_hdr,body='{}')[0],204)
                 receiver.cancel_pairing.assert_called()
