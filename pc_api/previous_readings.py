@@ -29,9 +29,12 @@ def previous_values(rows):
         inspection = getattr(row, 'inspection_id', None)
         earlier = history.setdefault(device_id, [])
         # 撮り直し（同じ点検の記録）は前回値にしない
-        # ponytail: 同じ点検の記録が数千件続くと遅くなる。その場合は点検ごとの最新値を持つ
         result[row_id] = next((v for i, v in reversed(earlier) if not inspection or i != inspection), None)
         value, _ = adopted_value(row.value, row.status, getattr(row, 'corrected_value', None))
         if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
-            earlier.append((inspection, value))
+            # 同じ点検が続く間は最新の1件だけ持つ（探索が件数の2乗にならないように）
+            if inspection and earlier and earlier[-1][0] == inspection:
+                earlier[-1] = (inspection, value)
+            else:
+                earlier.append((inspection, value))
     return result
