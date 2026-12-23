@@ -8,6 +8,7 @@ const mockApi = vi.hoisted(() => ({
   listDevices: vi.fn(),
   createDevice: vi.fn(),
   updateDevice: vi.fn(),
+  downloadDeviceLabels: vi.fn(),
 }));
 
 vi.mock("@/api/client", async () => {
@@ -17,6 +18,7 @@ vi.mock("@/api/client", async () => {
     listDevices: mockApi.listDevices,
     createDevice: mockApi.createDevice,
     updateDevice: mockApi.updateDevice,
+    downloadDeviceLabels: mockApi.downloadDeviceLabels,
   };
 });
 
@@ -359,5 +361,18 @@ describe("DevicesView", () => {
       tolerance_max: 10,
     });
     expect(container.querySelectorAll("tbody")[0].textContent).toContain("D-KEY");
+  });
+
+  it("prints labels only for the devices matching the search", async () => {
+    mockApi.listDevices.mockResolvedValueOnce(sampleDevices);
+    mockApi.downloadDeviceLabels.mockRejectedValueOnce(new Error("stop"));
+    await mountView();
+    await act(async () => {
+      setInputValue(container.querySelector("#device-search")!, "D-02");
+    });
+    await act(async () => {
+      findButtonByText(container, "機器ラベルを印刷").click();
+    });
+    expect(mockApi.downloadDeviceLabels).toHaveBeenCalledWith(["D-02"]);
   });
 });

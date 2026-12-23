@@ -59,6 +59,11 @@ class PCDevicesTests(unittest.TestCase):
         status, _ = self._authed('/api/v1/devices/labels.pdf', 'POST', {'device_ids': ['missing']})
         self.assertEqual(status, 404)
 
+    def test_labels_accepts_1000_full_length_ids(self):
+        ids = [f'{i:032d}' for i in range(1000)]
+        status, _ = self._authed('/api/v1/devices/labels.pdf', 'POST', {'device_ids': ids})
+        self.assertEqual(status, 404)  # 413 ではなく本文を受け取り、未登録として返す
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

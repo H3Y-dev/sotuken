@@ -444,7 +444,9 @@ class PCAPI:
                     is_correction = self.command == 'PUT' and bool(re.fullmatch(r'/api/v1/readings/[0-9]+/correction', parsed_url.path))
                     max_body_bytes = (20 * 1024 * 1024 if is_manual_upload
                                       else 1024 * 1024 if parsed_url.path == '/api/v1/devices/import'
-                                      else 65536 if is_route_write else 16384 if is_device_write
+                                      # ラベルは機器ID(最大32文字)×1000台で約35KB
+                                      else 65536 if is_route_write or parsed_url.path == '/api/v1/devices/labels.pdf'
+                                      else 16384 if is_device_write
                                       else 4096 if is_csv_write else 1024)
                     if int(length) > max_body_bytes:
                         raise APIError(413, 'too_large')

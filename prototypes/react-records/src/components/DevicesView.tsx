@@ -266,7 +266,7 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
     setPrinting(true);
     setLabelError("");
     try {
-      const blob = await downloadDeviceLabels(devices.map((device) => device.device_id));
+      const blob = await downloadDeviceLabels(visibleDevices.map((device) => device.device_id));
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -428,7 +428,7 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
           </p>
         </div>
         <div className="devices-actions">
-          <Button type="button" size="field" variant="outline" disabled={loading || printing || devices.length === 0} onClick={() => void downloadLabels()}>
+          <Button type="button" size="field" variant="outline" disabled={loading || printing || visibleDevices.length === 0} onClick={() => void downloadLabels()}>
             {printing ? "ラベル作成中…" : "機器ラベルを印刷"}
           </Button>
           <Button
