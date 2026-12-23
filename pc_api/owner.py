@@ -203,7 +203,9 @@ class Owner:
             raise ValueError('run_pc requires manager.db in the current data directory.')
         self.start()
         try:
-            run_pc.main()
+            # Owner 自身が受信口を張るため、受信口も起動する run_pc.main ではなく
+            # Streamlit 起動のみを行う run_pc.run_streamlit を呼ぶ。
+            run_pc.run_streamlit(['--usb-pull'] if self.usb_enabled else [])
         finally:
             self.stop()
 
