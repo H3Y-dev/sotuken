@@ -394,6 +394,7 @@ def build_inspection_progress(storage, incoming_dir, inspection_id, readings, ha
             'key': grp['key'],
             'reading_row_id': str(_field(latest_row, 'id')) if latest_row is not None else None,
             'corrected_value': _field(latest_row, 'corrected_value') if latest_row is not None else None,
+            'previous_value': _field(latest_row, 'previous_value') if latest_row is not None else None,
             'seq': seq,
             'off_route': off_route,
             'device_id': dev_id,

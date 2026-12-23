@@ -278,6 +278,7 @@ export function RecordsView({
                         </TableCell>
                         <TableCell className="g-num px-4 py-3 text-lg font-bold text-ink">
                           {r.corrected_value != null ? <>{r.corrected_value}（訂正・自動 {r.value ?? "—"}）</> : r.value ?? "?"}
+                          {r.previous_value != null && <div className="text-base font-normal text-steel">前回 {r.previous_value}{r.corrected_value != null || (r.value != null && r.status !== "failed") ? ` ／ 差 ${Number(((r.corrected_value ?? r.value)! - r.previous_value).toPrecision(10))}` : ""}</div>}
                           {r.unit ? <span className="ml-1 text-base font-normal text-steel">{r.unit}</span> : null}
                         </TableCell>
                         <TableCell className="g-num px-4 py-3 text-steel">
@@ -401,6 +402,7 @@ export function RecordsView({
                             </TableCell>
                             <TableCell className="g-num px-4 py-3 font-bold text-ink">
                               {r.corrected_value != null ? <>{r.corrected_value}（訂正・自動 {r.value ?? "—"}）</> : r.value ?? "?"}
+                              {r.previous_value != null && <div className="text-base font-normal text-steel">前回 {r.previous_value}{r.corrected_value != null || (r.value != null && r.status !== "failed") ? ` ／ 差 ${Number(((r.corrected_value ?? r.value)! - r.previous_value).toPrecision(10))}` : ""}</div>}
                             </TableCell>
                             <TableCell className="px-4 py-3">
                               <Button

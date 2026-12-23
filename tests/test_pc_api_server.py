@@ -95,6 +95,14 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.request(path, 'PUT', headers, '{"value":null}')[1]['input_method'], 'auto')
         self.assertIsNone(self.request('/api/v1/readings/1')[1]['corrected_value'])
 
+    def test_previous_value_includes_rows_outside_inspection_filter(self):
+        with self.connection() as conn:
+            conn.execute("UPDATE meter_readings SET device_id='D-1', corrected_value=7, status='ok' WHERE id=1")
+            conn.execute("UPDATE meter_readings SET device_id='D-1', status='failed' WHERE id=3")
+        status, body, _ = self.request('/api/v1/readings?date_from=2026-11-13')
+        self.assertEqual(status, 200)
+        self.assertEqual(body['items'][0]['previous_value'], 7)
+
     def test_origin_host_forwarding(self):
         for headers in ({'Host':'localhost:8766'}, {'Origin':'null'}, {'Origin':'https://evil.example'},
                         {'Forwarded':'host=evil'}, {'X-Forwarded-Host':'evil'}):

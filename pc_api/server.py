@@ -218,14 +218,14 @@ class PCAPI:
             return None
         return stored
 
-    def dto(self, row):
+    def dto(self, row, previous=None):
         fields = ('reading_id device_name device_id captured_at timestamp received_at value '
                   'status stage confidence failure_stage inspection_id inspection_name route_id corrected_value input_method').split()
         result = {key: getattr(row, key, None) for key in fields}
         for key, value in result.items():
             if isinstance(value, float) and not math.isfinite(value):
                 result[key] = None
-        return dict(result, id=str(row.id), unit=None,
+        return dict(result, id=str(row.id), unit=None, previous_value=previous,
                     image_id=self.image_id(row, 'original') if row.image_path else None,
                     overlay_image_id=self.image_id(row, 'overlay') if row.overlay_path else None)
 
@@ -370,12 +370,15 @@ class PCAPI:
             except ValueError:
                 raise APIError(422, 'validation_failed') from None
             try:
-                rows = filter_readings(self.storage.readings(), **query)
+                from pc_api.previous_readings import previous_values
+                all_rows = self.storage.readings()
+                previous = previous_values(all_rows)
+                rows = filter_readings(all_rows, **query)
             except (ValueError, TypeError):
                 raise APIError(503, 'data_invalid') from None
             if len(rows) > 10000:
                 raise APIError(422, 'validation_failed')
-            return 200, dict(items=[self.dto(r) for r in rows], total=len(rows)), None
+            return 200, dict(items=[self.dto(r, previous.get(r.id)) for r in rows], total=len(rows)), None
         if url.query:
             raise APIError(400, 'invalid_request')
         if path.startswith('/api/v1/readings/'):
@@ -383,7 +386,10 @@ class PCAPI:
             if key.isascii() and key.isdecimal():
                 row = self.storage.reading(int(key))
                 if row is not None:
-                    return 200, self.dto(row), None
+                    from pc_api.previous_readings import previous_values
+                    history = self.storage._query(' WHERE device_id = ?', (row.device_id,)) if row.device_id else []
+                    previous = previous_values(history)
+                    return 200, self.dto(row, previous.get(row.id)), None
         if path.startswith('/api/v1/images/'):
             stored = self.image_row(path.removeprefix('/api/v1/images/'))
             if stored:
