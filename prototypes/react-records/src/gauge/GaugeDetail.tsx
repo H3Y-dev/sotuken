@@ -3,10 +3,12 @@ import { createPortal } from "react-dom";
 import { OverlayPreview, type PreviewPhoto } from "@/components/OverlayPreview";
 import { displayNameOf } from "@/lib/records";
 import { ArrowLeft, ChevronRight, CirclePlus, Info } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { isSuddenChange } from "@/lib/suddenChange";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { Inspection, MeterResult } from "./model";
 import { SOURCE_LABEL, STAGES, day, formatValue, judge, summarize, time, validTolerance, type Kind } from "./judge";
@@ -63,11 +65,13 @@ function MeterCard({ m, id, number, onPhoto }: { m: MeterResult; id: string; num
   const { kind, reasons, outOfTolerance } = judge(m);
   const hasValue = m.value !== null && kind !== "fail" && kind !== "missing";
   const unit = unitOf(m);
+  const sudden = isSuddenChange(m.previousValue, m.value, m.scale);
   const tol = range(m);
   const label = [
     who(m),
     outOfTolerance ? "許容範囲外" : kind === "ok" && !tol ? "読取済。許容範囲 未設定" : kind === "wait" ? reasons[0] : KIND[kind].label,
     hasValue ? `読み取り値 ${m.value}${unit ? ` ${unit}` : ""}` : "",
+    m.correctedValue != null ? "訂正済み" : "",
     hasValue && tol ? `許容 ${tol}` : "",
     hasValue && outOfTolerance ? "許容範囲外" : "",
   ]
@@ -86,6 +90,7 @@ function MeterCard({ m, id, number, onPhoto }: { m: MeterResult; id: string; num
         </div>
         <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
           <StatusBadge kind={kind} outOfTolerance={outOfTolerance} unset={!tol} label={kind === "wait" ? reasons[0] : undefined} />
+          {m.correctedValue != null && <Badge variant="tag" size="field">訂正済み</Badge>}
           {m.offRoute && <OffRouteBadge />}
         </div>
       </div>
@@ -130,12 +135,16 @@ function MeterCard({ m, id, number, onPhoto }: { m: MeterResult; id: string; num
 
       <Stages m={m} kind={kind} />
 
+      {sudden && <p className="rounded-md border border-warn bg-warn-tint p-3 font-bold text-text">急変: 前回との差が目盛り幅の20%以上です</p>}
+
       <p className="flex flex-wrap gap-x-4 text-steel">
+        {m.correctedValue != null && <span>訂正値 <strong>{m.correctedValue}</strong>{unit ? ` ${unit}` : ""}</span>}
+        {m.previousValue != null && <span>前回 {formatValue(m.previousValue, m.scale?.[1])}{unit ? ` ${unit}` : ""} {m.value != null ? `／ 差 ${formatValue(m.value - m.previousValue, m.scale?.[1])}` : ""}</span>}
         <span>出所 {m.sources.length ? m.sources.map((s) => SOURCE_LABEL[s]).join("・") : "なし"}</span>
         <span>撮影 <span className="g-num">{time(m.capturedAt)}</span></span>
         {m.photos > 1 && <span>写真 {m.photos}枚</span>}
       </p>
-      {(m.imageId || m.overlayImageId) && (
+      {(m.imageId || m.overlayImageId || m.readingRowId) && (
         <Button type="button" variant="outline" size="field" className="self-start"
           aria-label={`${m.seq !== undefined ? `No.${m.seq}` : `ルート外${number}`} ${displayNameOf({ device_name: m.name })}${m.id ? `（${m.id}）` : ""}の写真`}
           onClick={(event) => onPhoto(m, event.currentTarget)}>写真</Button>
@@ -227,11 +236,12 @@ function Pipeline({ ins }: { ins: Inspection }) {
   );
 }
 
-export function GaugeDetail({ ins, onExport, exporting, exportError, savedFile }: { ins: Inspection; onExport: (save: boolean) => void; exporting: boolean; exportError: string; savedFile: string }) {
+export function GaugeDetail({ ins, onExport, exporting, exportError, savedFile, onChanged }: { ins: Inspection; onExport: (save: boolean) => void; exporting: boolean; exportError: string; savedFile: string; onChanged?: () => void }) {
   const [order, setOrder] = useState("route");
+  const [attentionOnly, setAttentionOnly] = useState(false);
   const [selected, setSelected] = useState<{ photo: PreviewPhoto; trigger: HTMLButtonElement } | null>(null);
   const onPhoto = (m: MeterResult, trigger: HTMLButtonElement) => setSelected({
-    photo: { name: m.name, deviceId: m.id || null, imageId: m.imageId, overlayImageId: m.overlayImageId }, trigger,
+    photo: { name: m.name, deviceId: m.id || null, imageId: m.imageId, overlayImageId: m.overlayImageId, readingId: m.readingRowId }, trigger,
   });
   const closePhoto = () => {
     if (selected && document.contains(selected.trigger)) selected.trigger.focus();
@@ -244,8 +254,9 @@ export function GaugeDetail({ ins, onExport, exporting, exportError, savedFile }
     const byRoute = [...list].sort((a, b) => (a.seq ?? Number.MAX_SAFE_INTEGER) - (b.seq ?? Number.MAX_SAFE_INTEGER));
     return order === "route" ? byRoute : byRoute.sort((a, b) => severity(a) - severity(b));
   };
-  const onRoute = sort(ins.meters.filter((m) => !m.offRoute));
-  const extra = sort(ins.meters.filter((m) => m.offRoute));
+  const visible = ins.meters.filter((m) => !attentionOnly || ["warn", "fail"].includes(judge(m).kind));
+  const onRoute = sort(visible.filter((m) => !m.offRoute));
+  const extra = sort(visible.filter((m) => m.offRoute));
   const unsequenced = [...onRoute, ...extra].filter((m) => m.seq === undefined);
   const grid = "grid grid-cols-[repeat(auto-fill,minmax(min(100%,380px),1fr))] gap-4";
 
@@ -291,6 +302,7 @@ export function GaugeDetail({ ins, onExport, exporting, exportError, savedFile }
         <h2 className="text-xl font-bold">
           {hasRoute ? `ルートの機器 ${onRoute.length}台` : `撮影した機器 ${onRoute.length}台`}
         </h2>
+        <label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={attentionOnly} onChange={(e) => setAttentionOnly(e.target.checked)} />要確認・失敗だけに絞る</label>
         <ToggleGroup variant="field" spacing={0} value={[order]} onValueChange={(v) => v[0] && setOrder(v[0] as string)} aria-label="並び順">
           <ToggleGroupItem value="route" className="h-11 px-4 text-base">ルート順</ToggleGroupItem>
           <ToggleGroupItem value="severity" className="h-11 px-4 text-base">要確認を上に</ToggleGroupItem>
@@ -312,7 +324,7 @@ export function GaugeDetail({ ins, onExport, exporting, exportError, savedFile }
           </div>
         </>
       )}
-      {selected && createPortal(<OverlayPreview photo={selected.photo} onClose={closePhoto} />, document.body)}
+      {selected && createPortal(<OverlayPreview photo={selected.photo} onClose={closePhoto} onChanged={onChanged} />, document.body)}
     </section>
   );
 }

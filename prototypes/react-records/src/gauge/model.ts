@@ -5,6 +5,7 @@ import type {
   InspectionSource,
   InspectionState,
 } from "../api/types";
+import { adoptedValue } from "../lib/records";
 import { validRange, validTolerance } from "./judge";
 
 /** 0=計画のみ 1=撮った申告あり／未着 2=PCに到着（読み取り待ち） 4=DBに記録 */
@@ -14,6 +15,9 @@ export type ReadStatus = InspectionReadStatus;
 export type Receive = "receiving" | "short" | "complete";
 
 export interface MeterResult {
+  readingRowId?: string | null;
+  correctedValue?: number | null;
+  previousValue?: number | null;
   key: string;
   /** ルート上の順番。ルート外・ルートなし・削除済みルートでは付けない */
   seq?: number;
@@ -74,12 +78,19 @@ function normalizeValueAndStatus(
 
 /** 実APIの InspectionMeter を画面用の MeterResult へ変換する */
 export function toMeter(row: InspectionMeter): MeterResult {
-  const { value, status } = normalizeValueAndStatus(row.stage, row.value, row.read_status);
+  const auto = normalizeValueAndStatus(row.stage, row.value, row.read_status);
+  // 訂正済みは採用値で判定する。失敗・不確かの扱いにはしない
+  const corrected = row.stage === 4 && row.corrected_value != null;
+  const value = adoptedValue(auto.value, auto.status, corrected ? row.corrected_value : null);
+  const status = corrected ? "ok" : auto.status;
   const sources = Array.from(
     new Set(row.sources.filter((s): s is Source => s === "phone_qr" || s === "manual" || s === "pc_qr")),
   );
   return {
     key: row.key,
+    readingRowId: row.reading_row_id,
+    correctedValue: row.corrected_value,
+    previousValue: row.previous_value,
     seq: row.seq ?? undefined,
     offRoute: row.off_route,
     id: row.device_id ?? "",

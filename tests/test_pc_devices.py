@@ -27,6 +27,48 @@ def _payload(**overrides):
 
 
 class PCDevicesTests(unittest.TestCase):
+    def test_csv_preview_errors_are_atomic_and_existing_ids_are_not_changed(self):
+        create_device(self.storage, 'D-1', _payload(device_name='元の名前'))
+        csv_text = 'device_id,device_name,min_value,max_value\nD-2,新規,0,10\nd-1,上書き,0,10\nD-3,不正,10,0\n'
+        for apply in (False, True):
+            status, body = self._authed('/api/v1/devices/import', 'POST', {'csv': csv_text, 'apply': apply})
+            self.assertEqual(status, 200)
+            self.assertFalse(body['applied'])
+            self.assertEqual([e['line'] for e in body['errors']], [3, 4])
+            self.assertIsNone(get_device(self.storage, 'D-2'))
+            self.assertEqual(get_device(self.storage, 'D-1')['device_name'], '元の名前')
+
+    def test_csv_preview_then_apply_and_recheck_conflicts(self):
+        csv_text = 'device_id,device_name,unit,min_value,max_value\nD-2,圧力計,MPa,0,10\nD-3,温度計,,0,100\n'
+        status, preview = self._authed('/api/v1/devices/import', 'POST', {'csv': csv_text, 'apply': False})
+        self.assertEqual((status, preview['errors'], preview['count']), (200, [], 2))
+        self.assertIsNone(get_device(self.storage, 'D-2'))
+        status, result = self._authed('/api/v1/devices/import', 'POST', {'csv': csv_text, 'apply': True})
+        self.assertEqual((status, result['applied'], result['count']), (200, True, 2))
+        self.assertEqual(get_device(self.storage, 'D-2')['device_name'], '圧力計')
+        self.assertFalse(self._authed('/api/v1/devices/import', 'POST', {'csv': csv_text, 'apply': True})[1]['applied'])
+
+    def test_labels_pdf_and_invalid_ids(self):
+        create_device(self.storage, 'D-1', _payload(device_name='圧力計'))
+        status, body = self._authed('/api/v1/devices/labels.pdf', 'POST', {'device_ids': ['D-1']})
+        self.assertEqual(status, 200)
+        self.assertTrue(body.startswith(b'%PDF-'))
+        for ids in ([], ['D-1', 'D-1'], [1]):
+            status, _ = self._authed('/api/v1/devices/labels.pdf', 'POST', {'device_ids': ids})
+            self.assertEqual(status, 422)
+        status, _ = self._authed('/api/v1/devices/labels.pdf', 'POST', {'device_ids': ['missing']})
+        self.assertEqual(status, 404)
+
+    def test_labels_accepts_1000_full_length_ids(self):
+        ids = [f'{i:032d}' for i in range(1000)]
+        status, _ = self._authed('/api/v1/devices/labels.pdf', 'POST', {'device_ids': ids})
+        self.assertEqual(status, 404)  # 413 ではなく本文を受け取り、未登録として返す
+
+    def test_csv_skips_rows_that_are_entirely_empty(self):
+        csv_text = 'device_id,device_name\nD-2,a\n,\n,,,\nD-3,b\n'
+        status, body = self._authed('/api/v1/devices/import', 'POST', {'csv': csv_text, 'apply': True})
+        self.assertEqual((status, body['errors'], body['count']), (200, [], 2))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

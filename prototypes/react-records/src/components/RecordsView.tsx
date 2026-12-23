@@ -14,8 +14,11 @@ import {
 import { StatusBadge, statusKind } from "@/components/StatusBadge";
 import { TrendChart } from "@/components/TrendChart";
 import type { Filters, Reading } from "@/api/types";
+import { formatValue } from "@/gauge/judge";
 import { download } from "@/lib/download";
+import { isSuddenChange } from "@/lib/suddenChange";
 import {
+  adoptedValue,
   displayNameOf,
   formatDateTime,
   inspectionOptions,
@@ -82,12 +85,12 @@ export function RecordsView({
   const trendPoints = useMemo(() => {
     if (!activeTrendDevice) return [];
     return rows
-      .filter((r) => r.device_name === activeTrendDevice && r.value !== null)
+      .filter((r) => r.device_name === activeTrendDevice && adoptedValue(r.value, r.status, r.corrected_value) !== null)
       .sort((a, b) => readingTimeMs(a) - readingTimeMs(b) || Number(a.id) - Number(b.id))
       .map((r) => ({
         id: r.id,
         label: formatDateTime(readingTimestamp(r)),
-        value: r.value as number,
+        value: adoptedValue(r.value, r.status, r.corrected_value)!,
       }));
   }, [rows, activeTrendDevice]);
 
@@ -277,7 +280,9 @@ export function RecordsView({
                           {r.display_name}
                         </TableCell>
                         <TableCell className="g-num px-4 py-3 text-lg font-bold text-ink">
-                          {r.value ?? "?"}
+                          {r.corrected_value != null ? <>{r.corrected_value}（訂正済み・自動 {r.value ?? "—"}）</> : r.value ?? "?"}
+                          {r.previous_value != null && <div className="text-base font-normal text-steel">前回 {formatValue(r.previous_value, r.scale?.[1])}{adoptedValue(r.value, r.status, r.corrected_value) != null ? ` ／ 差 ${formatValue(adoptedValue(r.value, r.status, r.corrected_value)! - r.previous_value, r.scale?.[1])}` : ""}</div>}
+                          {isSuddenChange(r.previous_value, adoptedValue(r.value, r.status, r.corrected_value), r.scale) && <div className="rounded border border-warn bg-warn-tint p-1 text-base font-bold text-text">急変: 目盛り幅の20%以上</div>}
                           {r.unit ? <span className="ml-1 text-base font-normal text-steel">{r.unit}</span> : null}
                         </TableCell>
                         <TableCell className="g-num px-4 py-3 text-steel">
@@ -400,7 +405,9 @@ export function RecordsView({
                               <StatusBadge label={sLabel} />
                             </TableCell>
                             <TableCell className="g-num px-4 py-3 font-bold text-ink">
-                              {r.value ?? "?"}
+                              {r.corrected_value != null ? <>{r.corrected_value}（訂正済み・自動 {r.value ?? "—"}）</> : r.value ?? "?"}
+                              {r.previous_value != null && <div className="text-base font-normal text-steel">前回 {formatValue(r.previous_value, r.scale?.[1])}{adoptedValue(r.value, r.status, r.corrected_value) != null ? ` ／ 差 ${formatValue(adoptedValue(r.value, r.status, r.corrected_value)! - r.previous_value, r.scale?.[1])}` : ""}</div>}
+                              {isSuddenChange(r.previous_value, adoptedValue(r.value, r.status, r.corrected_value), r.scale) && <div className="rounded border border-warn bg-warn-tint p-1 text-base font-bold text-text">急変: 目盛り幅の20%以上</div>}
                             </TableCell>
                             <TableCell className="px-4 py-3">
                               <Button

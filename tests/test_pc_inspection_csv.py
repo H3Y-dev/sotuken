@@ -42,15 +42,22 @@ class InspectionCSVTests(InspectionStatusAPITests):
     def test_literal_bytes(self):
         with self.storage.connection() as conn:
             conn.execute('INSERT INTO meter_readings (timestamp, device_name, value, stage, image_path, inspection_id) VALUES (?, ?, ?, ?, ?, ?)', ('2026-11-19T11:00:00', '=x', 7, 'done', 'x.png', 'I-1'))
-        header = 'メーター名称,読み取り値,状態,取込時刻,画像参照\r\n'
+        header = 'メーター名称,読み取り値,訂正値,採用値,状態,取込時刻,画像参照\r\n'
         cases = [
-            ({'device_name': '=x'}, header + "'=x,7.0,要確認,2026-11-19T11:00:00,x.png\r\n"),
+            ({'device_name': '=x'}, header + "'=x,7.0,,7.0,要確認,2026-11-19T11:00:00,x.png\r\n"),
             ({'device_name': 'missing'}, header),
         ]
         for filters, text in cases:
             status, data, _ = self.post(json.dumps(filters).encode())
             self.assertEqual(status, 200)
             self.assertEqual(data, b'\xef\xbb\xbf' + text.encode('utf-8'))
+
+    def test_csv_distinguishes_corrected_and_automatic_values(self):
+        with self.storage.connection() as conn:
+            conn.execute("UPDATE meter_readings SET corrected_value=25 WHERE device_name='B'")
+        status, data, _ = self.post(json.dumps({'device_name': 'B'}).encode())
+        self.assertEqual(status, 200)
+        self.assertIn('B,12.0,25.0,25.0,', data.decode('utf-8-sig'))
 
     def test_validation_and_security(self):
         for payload, status in [(b'{"x":1}', 400), (b'{"device_name":"a","device_name":"b"}', 400), (b'{"date_from":"2026-02-30"}', 422), (b'{"date_from":"2026-11-19","date_to":"2026-11-18"}', 422), (json.dumps({'device_name':'x'*257}).encode(), 422), (b' '*4097, 413)]:

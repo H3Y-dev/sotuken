@@ -72,10 +72,10 @@ class InspectionCsvTest(unittest.TestCase):
             self.assertTrue(data.startswith(codecs.BOM_UTF8))
             self.assertNotIn(b"\n", data.replace(b"\r\n", b""))
             table = list(csv.reader(io.StringIO(data.decode("utf-8-sig"))))
-            self.assertEqual(table[0], ["メーター名称", "読み取り値", "状態", "取込時刻", "画像参照"])
-            self.assertEqual(table[1][0:3], ["'+name", "", "失敗"])
+            self.assertEqual(table[0], ["メーター名称", "読み取り値", "訂正値", "採用値", "状態", "取込時刻", "画像参照"])
+            self.assertEqual(table[1][0:5], ["'+name", "", "", "", "失敗"])
             self.assertEqual(table[4][0:2], ["'=SUM(1,2)", "-2.5"])
-            self.assertEqual(table[3][4], "'@image,\"quoted\".jpg")
+            self.assertEqual(table[3][6], "'@image,\"quoted\".jpg")
             self.assertTrue(all(p.read_bytes() == data for p in paths))
 
     def test_creates_directory_and_uses_default_documents(self):

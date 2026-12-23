@@ -8,6 +8,7 @@ const mockApi = vi.hoisted(() => ({
   listDevices: vi.fn(),
   createDevice: vi.fn(),
   updateDevice: vi.fn(),
+  downloadDeviceLabels: vi.fn(),
 }));
 
 vi.mock("@/api/client", async () => {
@@ -17,6 +18,7 @@ vi.mock("@/api/client", async () => {
     listDevices: mockApi.listDevices,
     createDevice: mockApi.createDevice,
     updateDevice: mockApi.updateDevice,
+    downloadDeviceLabels: mockApi.downloadDeviceLabels,
   };
 });
 
@@ -126,6 +128,28 @@ describe("DevicesView", () => {
     expect(rows[1].textContent).toContain("D-02");
     expect(rows[1].textContent).toContain("0 〜 100");
     expect(rows[1].textContent).toContain("20 〜 80");
+  });
+
+  it("proposes the next ID and allows editing it", async () => {
+    mockApi.listDevices.mockResolvedValueOnce(sampleDevices);
+    await mountView();
+    await act(async () => findButtonByText(container, "新規登録").click());
+    const input = container.querySelector("#device-id")!;
+    expect(input.value).toBe("D-03");
+    await act(async () => setInputValue(input, "P-010"));
+    expect(input.value).toBe("P-010");
+  });
+
+  it("filters by ID and device name", async () => {
+    mockApi.listDevices.mockResolvedValueOnce(sampleDevices);
+    await mountView();
+    const input = container.querySelector("#device-search")!;
+    await act(async () => setInputValue(input, "d-02"));
+    expect(container.querySelectorAll("tbody")[0].textContent).toContain("ボイラー圧力");
+    expect(container.querySelectorAll("tbody")[0].textContent).not.toContain("冷却水温");
+    await act(async () => setInputValue(input, "冷却"));
+    expect(container.querySelectorAll("tbody")[0].textContent).toContain("冷却水温");
+    expect(container.querySelectorAll("tbody")[0].textContent).not.toContain("ボイラー圧力");
   });
 
   it("adds a new device, updates sorted table, and closes the form", async () => {
@@ -337,5 +361,29 @@ describe("DevicesView", () => {
       tolerance_max: 10,
     });
     expect(container.querySelectorAll("tbody")[0].textContent).toContain("D-KEY");
+  });
+
+  it("prints labels only for the devices matching the search", async () => {
+    mockApi.listDevices.mockResolvedValueOnce(sampleDevices);
+    mockApi.downloadDeviceLabels.mockRejectedValueOnce(new Error("stop"));
+    await mountView();
+    await act(async () => {
+      setInputValue(container.querySelector("#device-search")!, "D-02");
+    });
+    await act(async () => {
+      findButtonByText(container, "機器ラベルを印刷").click();
+    });
+    expect(mockApi.downloadDeviceLabels).toHaveBeenCalledWith(["D-02"]);
+  });
+
+  it("clears the CSV input so the same file can be picked again", async () => {
+    mockApi.listDevices.mockResolvedValueOnce([]);
+    await mountView();
+    const input = container.querySelectorAll("input").find((i) => i.type === "file" || i.getAttribute("type") === "file")!;
+    await act(async () => {
+      input.value = "devices.csv";
+      input.dispatchEvent(new FakeEvent("change", { bubbles: true }));
+    });
+    expect(input.value).toBe("");
   });
 });

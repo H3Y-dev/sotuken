@@ -21,7 +21,7 @@ _PROGRESS_PATH_RE = re.compile(r'/api/v1/inspections/([^/]+)/progress')
 _PROGRESS_READING_COLUMNS = (
     'id', 'device_id', 'device_name', 'device_id_source', 'value', 'status',
     'stage', 'image_sha256', 'captured_at', 'received_at', 'timestamp',
-    'inspection_name', 'route_id', 'image_path', 'overlay_path',
+    'inspection_name', 'route_id', 'image_path', 'overlay_path', 'corrected_value',
 )
 
 
@@ -111,6 +111,14 @@ def get_inspection_progress(storage, incoming_dir, inspection_id, *, image_id):
     if len(rows) > _MAX_PROGRESS_READINGS:
         raise APIError(422, 'validation_failed')
     readings = [SimpleNamespace(**dict(zip(_PROGRESS_READING_COLUMNS, row))) for row in rows]
+
+    from pc_api.previous_readings import previous_values
+    with storage.connection() as conn:
+        history = conn.execute('SELECT id, device_id, value, status, corrected_value, captured_at, received_at, timestamp, inspection_id FROM meter_readings').fetchall()
+    fields = ('id', 'device_id', 'value', 'status', 'corrected_value', 'captured_at', 'received_at', 'timestamp', 'inspection_id')
+    previous = previous_values([SimpleNamespace(**dict(zip(fields, row))) for row in history])
+    for reading in readings:
+        reading.previous_value = previous.get(reading.id)
 
     hashes = received_hashes(storage, incoming_dir)
     try:

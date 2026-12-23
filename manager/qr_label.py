@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,7 @@ import re
 from typing import Sequence
 import unicodedata
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, TiffImagePlugin
 import qrcode
 import qrcode.constants
 
@@ -334,8 +335,9 @@ def make_label_sheet(
     out_path : str | Path
         出力PDFのファイルパス。
     """
-    out_path = Path(out_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(out_path, (str, Path)):
+        out_path = Path(out_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
 
     font = find_japanese_font(size=40)
     id_font = find_japanese_font(size=26)
@@ -345,8 +347,9 @@ def make_label_sheet(
     if not chunks:
         chunks = [[]]
 
-    pages: list[Image.Image] = []
-
+    # 全ページを同時に持つと200台で約750MBになるので、できたページから白黒1bitに圧縮して退避する
+    frames = BytesIO()
+    writer = TiffImagePlugin.AppendingTiffWriter(frames)
     for chunk in chunks:
         page_img = Image.new("RGB", (PAGE_WIDTH, PAGE_HEIGHT), (255, 255, 255))
         draw = ImageDraw.Draw(page_img)
@@ -377,13 +380,10 @@ def make_label_sheet(
                     )
                     page_img.paste(lbl_img, (cell_x, cell_y))
 
-        pages.append(page_img)
+        # 1bit化（薄いカット線は点線状になる）。QRは白黒2値なので変化しない
+        page_img.convert("1").save(writer, "TIFF", compression="group4")
+        writer.newFrame()
 
-    # Pillow で PDF として保存
-    pages[0].save(
-        out_path,
-        "PDF",
-        resolution=300,
-        save_all=True,
-        append_images=pages[1:],
-    )
+    # Pillow は複数ページTIFFを1ページずつ展開してPDFへ書く
+    frames.seek(0)
+    Image.open(frames).save(out_path, "PDF", resolution=300, save_all=True)

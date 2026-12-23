@@ -55,8 +55,12 @@ class RegistryRangeTests(unittest.TestCase):
                 execute_pipeline('image.png', pose_model='explicit.onnx')
                 self.assertEqual(read.call_args.kwargs['pose_model'], 'explicit.onnx')
             with patch.dict(os.environ, {}, clear=True):
-                execute_pipeline('image.png')
+                with patch('manager.pipeline_caller.os.path.isfile', return_value=False):
+                    execute_pipeline('image.png')
                 self.assertEqual(read.call_args.kwargs, {'use_vlm': False})
+                with patch('manager.pipeline_caller.os.path.isfile', return_value=True):
+                    execute_pipeline('image.png')
+                self.assertTrue(read.call_args.kwargs['pose_model'].endswith('gauge_pose.onnx'))
 
     def test_watcher_passes_sidecar_to_pipeline_runner_for_existing_and_new(self):
         with tempfile.TemporaryDirectory() as directory:

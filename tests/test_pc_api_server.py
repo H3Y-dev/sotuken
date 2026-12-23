@@ -82,6 +82,33 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(body['error']['code'], 'unauthenticated')
             self.assertTrue(body['error']['request_id'])
 
+    def test_correction_is_per_reading_and_reversible(self):
+        with self.connection() as conn:
+            conn.execute("UPDATE meter_readings SET image_sha256='same', status='failed', input_method='auto' WHERE id IN (1, 2)")
+        path = '/api/v1/readings/1/correction'
+        headers = {'Content-Type': 'application/json'}
+        status, row, _ = self.request(path, 'PUT', headers, '{"value":0}')
+        self.assertEqual(status, 200)
+        self.assertEqual((row['value'], row['corrected_value'], row['status'], row['input_method']), (.5, 0, 'failed', 'corrected'))
+        self.assertEqual(self.request('/api/v1/readings/2')[1]['corrected_value'], None)
+        self.assertEqual(self.request(path, 'PUT', headers, '{"value":true}')[0], 422)
+        self.assertEqual(self.request(path, 'PUT', headers, '{"value":null}')[1]['input_method'], 'auto')
+        self.assertIsNone(self.request('/api/v1/readings/1')[1]['corrected_value'])
+
+    def test_correction_with_huge_number_is_400(self):
+        headers = {'Content-Type': 'application/json'}
+        for number in ('1' + '0' * 400, str(2 ** 63), '-' + str(2 ** 63)):
+            status = self.request('/api/v1/readings/1/correction', 'PUT', headers, '{"value":%s}' % number)[0]
+            self.assertEqual(status, 400)
+
+    def test_previous_value_includes_rows_outside_inspection_filter(self):
+        with self.connection() as conn:
+            conn.execute("UPDATE meter_readings SET device_id='D-1', corrected_value=7, status='ok', inspection_id='earlier' WHERE id=1")
+            conn.execute("UPDATE meter_readings SET device_id='D-1', status='failed' WHERE id=3")
+        status, body, _ = self.request('/api/v1/readings?date_from=2026-11-13')
+        self.assertEqual(status, 200)
+        self.assertEqual(body['items'][0]['previous_value'], 7)
+
     def test_origin_host_forwarding(self):
         for headers in ({'Host':'localhost:8766'}, {'Origin':'null'}, {'Origin':'https://evil.example'},
                         {'Forwarded':'host=evil'}, {'X-Forwarded-Host':'evil'}):
@@ -298,7 +325,9 @@ class ServerTests(unittest.TestCase):
                 self.assertPairingShape(active, active=True)
                 self.assertEqual((active['payload'], active['expires_at'], active['remaining_seconds']),
                                  ('SOTUKEN-PAIR:sample', 123, 10))
-                self.assertEqual(self.request('/api/v1/pairing','POST',headers=json_hdr,body='{}')[0],409)
+                conflict = self.request('/api/v1/pairing','POST',headers=json_hdr,body='{}')
+                self.assertEqual(conflict[0], 409)
+                self.assertEqual(conflict[1]['error']['code'], 'pairing_active')
                 self.assertEqual(self.request('/api/v1/pairing','POST',headers=json_hdr,body='{"url":"evil"}')[0],400)
                 self.assertEqual(self.request('/api/v1/pairing','DELETE',headers=json_hdr,body='{}')[0],204)
                 receiver.cancel_pairing.assert_called()

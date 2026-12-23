@@ -1,10 +1,16 @@
 """QR機器ラベルモジュール (manager/qr_label.py) およびツール (tools/make_qr_labels.py) のテスト。"""
 
+from io import BytesIO
 import os
 from pathlib import Path
 import re
+import struct
 import tempfile
 import unittest
+
+import cv2
+import numpy as np
+from PIL import Image, PdfParser
 
 from manager.qr_label import (
     build_payload,
@@ -185,6 +191,14 @@ class TestQRLabelRoundTrip(unittest.TestCase):
         )
 
 
+def _g4_image(data, width, height):
+    """PDF内のCCITT Group4ストリームを最小のTIFFに包んでPillowで開く。"""
+    tags = [(256, width), (257, height), (258, 1), (259, 4), (262, 1), (273, 0), (278, height), (279, len(data))]
+    offset = 8 + 2 + len(tags) * 12 + 4
+    ifd = b"".join(struct.pack("<HHII", tag, 4, 1, offset if tag == 273 else value) for tag, value in tags)
+    return Image.open(BytesIO(b"II*\0" + struct.pack("<IH", 8, len(tags)) + ifd + bytes(4) + data))
+
+
 class TestQRLabelSheetPDF(unittest.TestCase):
     """make_label_sheet によるPDF生成および create_label_image のテスト。"""
 
@@ -214,6 +228,28 @@ class TestQRLabelSheetPDF(unittest.TestCase):
             pdf_data = out_pdf.read_bytes()
             pages = re.findall(rb"/Type\s*/Page\b", pdf_data)
             self.assertEqual(len(pages), 1)
+
+    def test_label_sheet_pages_are_1bit_and_qr_decodes(self):
+        devices = [(f"DEV-{i:02d}", f"機器-{i:02d}") for i in range(1, 12)]
+        buffer = BytesIO()
+        make_label_sheet(devices, buffer)
+        parser = PdfParser.PdfParser(buf=bytearray(buffer.getvalue()))
+        self.assertEqual(len(parser.pages), 2)
+        decoded = []
+        for ref in parser.pages:
+            page = parser.read_indirect(ref)
+            stream = parser.read_indirect(page[b"Resources"][b"XObject"][b"image"])
+            info = stream.dictionary
+            self.assertEqual(info[b"BitsPerComponent"], 1)
+            image = _g4_image(stream.buf, info[b"Width"], info[b"Height"])
+            for row in range(5):
+                for col in range(2):
+                    x, y = 140 + col * 1100, 164 + row * 636
+                    cell = np.array(image.crop((x, y, x + 1100, y + 380)).convert("L"))
+                    text = cv2.QRCodeDetector().detectAndDecode(cell)[0]
+                    if text:
+                        decoded.append(parse_payload(text)["id"])
+        self.assertEqual(sorted(decoded), [device_id for device_id, _ in devices])
 
     def test_create_label_image(self):
         img = create_label_image("DEV-01", "テスト機器A")

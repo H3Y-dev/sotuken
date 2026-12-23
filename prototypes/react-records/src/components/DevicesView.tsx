@@ -14,8 +14,10 @@ import {
 import {
   ApiError,
   createDevice,
+  downloadDeviceLabels,
   describeApiError,
   listDevices,
+  importDevicesCsv,
   updateDevice,
 } from "@/api/client";
 import type { Device, DeviceInput } from "@/api/types";
@@ -59,6 +61,27 @@ function sortDevicesById(items: Device[]): Device[] {
   return [...items].sort((a, b) =>
     a.device_id < b.device_id ? -1 : a.device_id > b.device_id ? 1 : 0,
   );
+}
+
+function nextDeviceId(items: Device[]): string {
+  const groups = new Map<string, { count: number; max: bigint; width: number }>();
+  for (const { device_id } of items) {
+    const match = /^([A-Za-z][A-Za-z0-9._-]*?)([0-9]+)$/.exec(device_id);
+    if (!match) continue;
+    const prefix = match[1];
+    const number = BigInt(match[2]);
+    const group = groups.get(prefix);
+    if (!group) groups.set(prefix, { count: 1, max: number, width: match[2].length });
+    else {
+      group.count++;
+      if (number > group.max) { group.max = number; group.width = match[2].length; }
+    }
+  }
+  const selected = [...groups.entries()].sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))[0];
+  if (!selected) return "M-001";
+  const [prefix, group] = selected;
+  const suggestion = prefix + String(group.max + 1n).padStart(group.width, "0");
+  return suggestion.length <= 32 ? suggestion : "M-001";
 }
 
 function formatRange(min: number | null, max: number | null): string {
@@ -230,14 +253,43 @@ function formatSubmitError(err: unknown): string {
 
 export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
   const [devices, setDevices] = useState<Device[]>([]);
+  const [search, setSearch] = useState("");
+  const searchTerm = search.trim().toLocaleLowerCase();
+  const visibleDevices = devices.filter((device) =>
+    device.device_id.toLocaleLowerCase().includes(searchTerm) || device.device_name.toLocaleLowerCase().includes(searchTerm));
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [labelError, setLabelError] = useState("");
+  const [printing, setPrinting] = useState(false);
+
+  const downloadLabels = async () => {
+    setPrinting(true);
+    setLabelError("");
+    try {
+      const blob = await downloadDeviceLabels(visibleDevices.map((device) => device.device_id));
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "機器ラベル.pdf";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.code === "unauthenticated")) onAuthExpired?.();
+      setLabelError(describeApiError(err) || "ラベルの作成に失敗しました。");
+    } finally {
+      setPrinting(false);
+    }
+  };
 
   const [formMode, setFormMode] = useState<FormMode>(null);
   const [formValues, setFormValues] = useState<FormValues>(EMPTY_FORM);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [submitError, setSubmitError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [csvText, setCsvText] = useState("");
+  const [csvResult, setCsvResult] = useState<Awaited<ReturnType<typeof importDevicesCsv>> | null>(null);
+  const [csvBusy, setCsvBusy] = useState(false);
+  const [csvError, setCsvError] = useState("");
 
   const loadDevices = useCallback(
     async (signal?: AbortSignal) => {
@@ -266,9 +318,33 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
     return () => controller.abort();
   }, [loadDevices]);
 
+  const readCsv = async (file: File | undefined) => {
+    setCsvText(""); setCsvResult(null); setCsvError("");
+    if (!file) return;
+    if (file.size > 500000) { setCsvError("CSVは500 KB以内にしてください。"); return; }
+    setCsvBusy(true);
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+      setCsvText(text);
+      setCsvResult(await importDevicesCsv(text, false));
+    } catch (err) { setCsvError(err instanceof TypeError ? "UTF-8形式のCSVを選んでください。" : describeApiError(err)); }
+    finally { setCsvBusy(false); }
+  };
+
+  const applyCsv = async () => {
+    if (!csvResult || csvResult.errors.length || !csvText || csvBusy) return;
+    setCsvBusy(true); setCsvError("");
+    try {
+      const result = await importDevicesCsv(csvText, true);
+      setCsvResult(result);
+      if (result.applied) await loadDevices();
+    } catch (err) { setCsvError(describeApiError(err)); }
+    finally { setCsvBusy(false); }
+  };
+
   const openCreate = () => {
     setFormMode({ kind: "create" });
-    setFormValues(EMPTY_FORM);
+    setFormValues({ ...EMPTY_FORM, device_id: nextDeviceId(devices) });
     setFieldErrors({});
     setSubmitError("");
   };
@@ -352,6 +428,9 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
           </p>
         </div>
         <div className="devices-actions">
+          <Button type="button" size="field" variant="outline" disabled={loading || printing || visibleDevices.length === 0} onClick={() => void downloadLabels()}>
+            {printing ? "ラベル作成中…" : "機器ラベルを印刷"}
+          </Button>
           <Button
             type="button"
             size="field"
@@ -373,6 +452,21 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
             再読込
           </Button>
         </div>
+      </div>
+
+      {labelError && <p role="alert">{labelError}</p>}
+
+      <div className="devices-card flex flex-col gap-2">
+        <h2 className="text-lg font-bold">CSV一括登録</h2>
+        <p>UTF-8のCSVを選択してください。列名: device_id, device_name, unit, min_value, max_value, tolerance_min, tolerance_max（IDと機器名以外は省略可）</p>
+        <label>CSVファイル <input type="file" accept=".csv,text/csv" disabled={csvBusy} onChange={(e) => { void readCsv(e.target.files?.[0]); e.target.value = ""; }} /></label>
+        {csvBusy && <p>確認中…</p>}
+        {csvError && <p role="alert">{csvError}</p>}
+        {csvResult && <>
+          {csvResult.applied ? <p role="status">{csvResult.count}件を登録しました。</p> : <p>{csvResult.errors.length ? `エラーのない行は${csvResult.count}件です。エラーを修正して再度選択してください。` : `${csvResult.count}件を登録できます。内容を確認して登録してください。`}</p>}
+          {csvResult.errors.length > 0 && <ul role="alert">{csvResult.errors.map((err, index) => <li key={`${err.line}-${index}`}>{err.line}行目: {err.message}</li>)}</ul>}
+          {!csvResult.applied && <Button type="button" size="field" className="self-start" disabled={csvBusy || csvResult.errors.length > 0} onClick={() => void applyCsv()}>CSVを登録する</Button>}
+        </>}
       </div>
 
       {formMode && (
@@ -599,6 +693,9 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
         </Alert>
       )}
 
+      <label className="flex flex-col gap-1">機器ID・機器名で検索
+        <Input id="device-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="機器IDまたは機器名" />
+      </label>
       <div className="devices-table-card">
         <Table>
           <TableHeader>
@@ -618,14 +715,14 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
                   読み込み中
                 </TableCell>
               </TableRow>
-            ) : devices.length === 0 ? (
+            ) : visibleDevices.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={6} className="devices-empty">
-                  登録済みの機器はありません
+                  {devices.length === 0 ? "登録済みの機器はありません" : "該当する機器がありません"}
                 </TableCell>
               </TableRow>
             ) : (
-              devices.map((d) => (
+              visibleDevices.map((d) => (
                 <TableRow key={d.device_id}>
                   <TableCell className="devices-num">{d.device_id}</TableCell>
                   <TableCell>{d.device_name}</TableCell>

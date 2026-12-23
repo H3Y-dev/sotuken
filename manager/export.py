@@ -172,7 +172,8 @@ def latest_per_device(readings) -> list[dict]:
         name = (row.get("device_name") or "").strip()
         is_unnamed = not name or name == UNKNOWN_DEVICE
         row["display_name"] = "名前なし" if is_unnamed else name
-        label = labels.get(row.get("status"), "要確認")
+        # 人が訂正した記録は failed / 要確認扱いにしない（status 自体は変えない）
+        label = "正常" if row.get("corrected_value") is not None else labels.get(row.get("status"), "要確認")
         row["status_label"] = "要確認" if is_unnamed and label != "失敗" else label
         if is_unnamed:
             unnamed.append(row)
@@ -231,9 +232,11 @@ def export_inspection_csv(rows, out_dir=None, now=None) -> str:
                                          dir=directory, suffix=".tmp", delete=False) as stream:
             temporary = Path(stream.name)
             writer = csv.writer(stream, lineterminator="\r\n")
-            writer.writerow(["メーター名称", "読み取り値", "状態", "取込時刻", "画像参照"])
+            writer.writerow(["メーター名称", "読み取り値", "訂正値", "採用値", "状態", "取込時刻", "画像参照"])
             for row in rows:
-                writer.writerow([safe_cell(row["display_name"]), safe_cell(row.get("value")),
+                corrected = row.get("corrected_value")
+                writer.writerow([safe_cell(row["display_name"]), safe_cell(row.get("value")), safe_cell(corrected),
+                                 safe_cell(corrected if corrected is not None else row.get("value")),
                                  safe_cell(row["status_label"]), safe_cell(row.get("timestamp")),
                                  safe_cell(row.get("image_path"))])
         suffix = 1

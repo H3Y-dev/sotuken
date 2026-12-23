@@ -40,7 +40,7 @@ READING_COLUMNS = (
     'id timestamp device_name value stage image_path image_sha256 reading_id status input_method '
     'confidence failure_stage failure_code failure_detail pipeline_version log_path overlay_path '
     'device_id device_id_source device_id_issue captured_at received_at image_rel '
-    'inspection_id inspection_name route_id').split()
+    'inspection_id inspection_name route_id corrected_value original_input_method').split()
 SELECT_READINGS = 'SELECT ' + ', '.join(READING_COLUMNS) + ' FROM meter_readings'
 
 
@@ -67,6 +67,13 @@ class ReadOnlyStorage:
     def reading(self, row_id):
         rows = self._query(' WHERE id = ?', (row_id,))
         return rows[0] if rows else None
+
+    def device_scales(self):
+        with closing(self._get_connection()) as conn:
+            rows = conn.execute('SELECT device_id, min_value, max_value FROM devices').fetchall()
+        return {device_id: [low, high] for device_id, low, high in rows
+                if isinstance(low, (int, float)) and isinstance(high, (int, float))
+                and math.isfinite(low) and math.isfinite(high) and low < high}
 
 
 class _DeviceReadStorage:
@@ -218,14 +225,14 @@ class PCAPI:
             return None
         return stored
 
-    def dto(self, row):
+    def dto(self, row, previous=None, scale=None):
         fields = ('reading_id device_name device_id captured_at timestamp received_at value '
-                  'status stage confidence failure_stage inspection_id inspection_name route_id').split()
+                  'status stage confidence failure_stage inspection_id inspection_name route_id corrected_value input_method').split()
         result = {key: getattr(row, key, None) for key in fields}
         for key, value in result.items():
             if isinstance(value, float) and not math.isfinite(value):
                 result[key] = None
-        return dict(result, id=str(row.id), unit=None,
+        return dict(result, id=str(row.id), unit=None, previous_value=previous, scale=scale,
                     image_id=self.image_id(row, 'original') if row.image_path else None,
                     overlay_image_id=self.image_id(row, 'overlay') if row.overlay_path else None)
 
@@ -237,7 +244,8 @@ class PCAPI:
                 response = conn.getresponse()
                 body = json.loads(response.read(1024 * 1024))
                 if response.status == 409:
-                    raise APIError(409, 'owner_conflict')
+                    code = 'pairing_active' if isinstance(body, dict) and body.get('error') == 'pairing_active' else 'owner_conflict'
+                    raise APIError(409, code)
                 if response.status != 200:
                     raise APIError(503, 'owner_unavailable')
                 return body
@@ -324,6 +332,24 @@ class PCAPI:
                 raise APIError(400, 'invalid_request')
             from pc_api.manual_routes import dispatch_manual_reading
             return dispatch_manual_reading(self, body)
+        correction = re.fullmatch(r'/api/v1/readings/([0-9]+)/correction', path)
+        if correction and method == 'PUT' and not url.query:
+            if not isinstance(body, dict) or set(body) != {'value'}:
+                raise APIError(400, 'invalid_request')
+            value = body['value']
+            # 64bitを超える整数は isfinite / SQLite が OverflowError になる
+            if isinstance(value, int) and abs(value) >= 2 ** 63:
+                raise APIError(400, 'invalid_request')
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value)):
+                raise APIError(422, 'validation_failed')
+            with _DeviceWriteStorage(self.storage.path).connection() as conn:
+                cur = conn.execute(
+                    "UPDATE meter_readings SET original_input_method = CASE WHEN corrected_value IS NULL AND ? IS NOT NULL THEN input_method WHEN ? IS NULL THEN NULL ELSE original_input_method END, "
+                    "input_method = CASE WHEN ? IS NULL THEN CASE WHEN corrected_value IS NOT NULL THEN original_input_method ELSE input_method END ELSE 'corrected' END, corrected_value = ? WHERE id = ?",
+                    (value, value, value, value, int(correction.group(1))))
+                if not cur.rowcount:
+                    raise APIError(404, 'not_found')
+            return 200, self.dto(self.storage.reading(int(correction.group(1)))), None
         if method != 'GET':
             raise APIError(400, 'invalid_request')
         if path in ('/api/v1/runtime', '/api/v1/usb/status'):
@@ -354,12 +380,16 @@ class PCAPI:
             except ValueError:
                 raise APIError(422, 'validation_failed') from None
             try:
-                rows = filter_readings(self.storage.readings(), **query)
+                from pc_api.previous_readings import previous_values
+                all_rows = self.storage.readings()
+                previous = previous_values(all_rows)
+                scales = self.storage.device_scales()
+                rows = filter_readings(all_rows, **query)
             except (ValueError, TypeError):
                 raise APIError(503, 'data_invalid') from None
             if len(rows) > 10000:
                 raise APIError(422, 'validation_failed')
-            return 200, dict(items=[self.dto(r) for r in rows], total=len(rows)), None
+            return 200, dict(items=[self.dto(r, previous.get(r.id), scales.get(r.device_id)) for r in rows], total=len(rows)), None
         if url.query:
             raise APIError(400, 'invalid_request')
         if path.startswith('/api/v1/readings/'):
@@ -367,7 +397,10 @@ class PCAPI:
             if key.isascii() and key.isdecimal():
                 row = self.storage.reading(int(key))
                 if row is not None:
-                    return 200, self.dto(row), None
+                    from pc_api.previous_readings import previous_values
+                    history = self.storage._query(' WHERE device_id = ?', (row.device_id,)) if row.device_id else []
+                    previous = previous_values(history)
+                    return 200, self.dto(row, previous.get(row.id), self.storage.device_scales().get(row.device_id)), None
         if path.startswith('/api/v1/images/'):
             stored = self.image_row(path.removeprefix('/api/v1/images/'))
             if stored:
@@ -400,6 +433,8 @@ class PCAPI:
                         raise APIError(400, 'invalid_request')
                     is_device_write = (
                         (parsed_url.path == '/api/v1/devices' and self.command == 'POST')
+                        or (parsed_url.path == '/api/v1/devices/import' and self.command == 'POST')
+                        or (parsed_url.path == '/api/v1/devices/labels.pdf' and self.command == 'POST')
                         or (parsed_url.path.startswith('/api/v1/devices/id-') and self.command == 'PUT')
                     )
                     is_csv_write = self.command == 'POST' and bool(re.fullmatch(r'/api/v1/inspections/[^/]+/csv(?:/save)?', parsed_url.path))
@@ -409,8 +444,12 @@ class PCAPI:
                     )
                     is_manual_upload = (
                         parsed_url.path == '/api/v1/manual-readings' and self.command == 'POST')
+                    is_correction = self.command == 'PUT' and bool(re.fullmatch(r'/api/v1/readings/[0-9]+/correction', parsed_url.path))
                     max_body_bytes = (20 * 1024 * 1024 if is_manual_upload
-                                      else 65536 if is_route_write else 16384 if is_device_write
+                                      else 1024 * 1024 if parsed_url.path == '/api/v1/devices/import'
+                                      # ラベルは機器ID(最大32文字)×1000台で約35KB
+                                      else 65536 if is_route_write or parsed_url.path == '/api/v1/devices/labels.pdf'
+                                      else 16384 if is_device_write
                                       else 4096 if is_csv_write else 1024)
                     if int(length) > max_body_bytes:
                         raise APIError(413, 'too_large')
@@ -472,7 +511,7 @@ class PCAPI:
                                 raw = self.rfile.read(int(length))
                                 body_read = len(raw)
                                 request_body = (content_type, raw)
-                            elif is_device_write or is_csv_write or is_route_write:
+                            elif is_device_write or is_csv_write or is_route_write or is_correction:
                                 request_body = read_json_body()
                             elif self.command in ('POST', 'PUT', 'PATCH', 'DELETE') or int(length):
                                 if read_json_body() != {}:

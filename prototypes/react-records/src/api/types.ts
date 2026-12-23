@@ -7,6 +7,10 @@ export interface Reading {
   timestamp: string | null;
   received_at: string | null;
   value: number | null;
+  corrected_value?: number | null;
+  previous_value?: number | null;
+  scale?: [number, number] | null;
+  input_method?: string | null;
   unit: string | null;
   status: string | null;
   stage: string;
@@ -92,6 +96,9 @@ export interface InspectionMeta {
 }
 
 export interface InspectionMeter {
+  reading_row_id?: string | null;
+  corrected_value?: number | null;
+  previous_value?: number | null;
   key: string;
   seq: number | null;
   off_route: boolean;

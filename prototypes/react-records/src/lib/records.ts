@@ -51,10 +51,15 @@ export function displayNameOf(r: Pick<Reading, "device_name">): string {
   return isUnnamedDevice(r.device_name) ? "名前なし" : r.device_name.trim();
 }
 
-export function statusLabelOf(r: Pick<Reading, "device_name" | "status">): StatusLabel {
+/** 採用値: 訂正値があればそれ、なければ失敗以外の自動値（pc_api/previous_readings.py の adopted_value と同じ） */
+export function adoptedValue(value: number | null, status: string | null, corrected?: number | null): number | null {
+  return corrected ?? (status === "failed" ? null : value);
+}
+
+export function statusLabelOf(r: Pick<Reading, "device_name" | "status" | "corrected_value">): StatusLabel {
   const unnamed = isUnnamedDevice(r.device_name);
   const label: StatusLabel =
-    r.status === "ok" ? "正常" : r.status === "failed" ? "失敗" : "要確認";
+    r.corrected_value != null || r.status === "ok" ? "正常" : r.status === "failed" ? "失敗" : "要確認";
   return unnamed && label !== "失敗" ? "要確認" : label;
 }
 
@@ -115,7 +120,8 @@ export function inspectionOptions(rows: Reading[]): InspectionOption[] {
 function safeCsvCell(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return "";
   const s = String(value);
-  const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
+  // 数値型の負の値は式ではないのでそのまま出す
+  const safe = typeof value !== "number" && /^[=+\-@]/.test(s) ? `'${s}` : s;
   return `"${safe.replaceAll('"', '""')}"`;
 }
 
@@ -129,6 +135,8 @@ export function toHistoryCsv(rows: Reading[]): string {
     "device_name",
     "device_id",
     "value",
+    "corrected_value",
+    "effective_value",
     "unit",
     "status",
     "stage",
@@ -148,6 +156,8 @@ export function toHistoryCsv(rows: Reading[]): string {
       r.device_name,
       r.device_id,
       r.value,
+      r.corrected_value,
+      r.corrected_value ?? r.value,
       r.unit,
       r.status,
       r.stage,
@@ -164,9 +174,9 @@ export function toHistoryCsv(rows: Reading[]): string {
 }
 
 export function toLatestCsv(rows: LatestReading[]): string {
-  const header = ["メーター名称", "読み取り値", "状態", "撮影・取込時刻", "記録ID"];
+  const header = ["メーター名称", "読み取り値", "訂正値", "採用値", "状態", "撮影・取込時刻", "記録ID"];
   const lines = rows.map((r) =>
-    [r.display_name, r.value, r.status_label, readingTimestamp(r), r.id]
+    [r.display_name, r.value, r.corrected_value, r.corrected_value ?? r.value, r.status_label, readingTimestamp(r), r.id]
       .map(safeCsvCell)
       .join(","),
   );

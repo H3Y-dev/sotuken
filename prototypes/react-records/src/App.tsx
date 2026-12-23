@@ -526,7 +526,7 @@ export default function App() {
               <p role="alert">点検IDが不正です</p>
               <a href="#/gauge">一覧へ戻る</a>
             </> : route.kind === "detail" ? <>
-              {inspection && <GaugeDetail ins={inspection} exporting={csvBusy} exportError={csvError} savedFile={csvSaved} onExport={exportCsv} />}
+              {inspection && <GaugeDetail ins={inspection} exporting={csvBusy} exportError={csvError} savedFile={csvSaved} onExport={exportCsv} onChanged={() => setGaugeRefresh((v) => v + 1)} />}
             </> : <>
               <GaugeHome items={inspections} filter={gaugeFilter} totals={gaugeTotals} showEmpty={!gaugeLoading && !gaugeError} onFilterChange={(value) => {
                 if (value === gaugeFilter) return;
@@ -578,7 +578,7 @@ export default function App() {
       </main>
 
       {selected && (
-        <OverlayPreview reading={selected} onClose={() => setSelected(null)} />
+        <OverlayPreview reading={selected} onClose={() => setSelected(null)} onChanged={() => void refreshReadings()} />
       )}
     </div>
   );
