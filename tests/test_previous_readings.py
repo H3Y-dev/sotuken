@@ -19,3 +19,9 @@ class PreviousReadingsTests(unittest.TestCase):
                                 captured_at=f'2026-11-16T00:00:0{i}', received_at=None, timestamp=None)
                 for i, v, s in [(1, 3, 'ok'), (2, None, 'failed'), (3, 4, 'ok')]]
         self.assertEqual(previous_values(rows), {1: None, 2: 3, 3: 3})
+
+    def test_retake_in_same_inspection_is_not_previous_value(self):
+        rows = [SimpleNamespace(id=i, device_id='A', value=v, status='ok', corrected_value=None, inspection_id=ins,
+                                captured_at=f'2026-11-16T00:00:0{i}', received_at=None, timestamp=None)
+                for i, ins, v in [(1, 'x', 1), (2, 'y', 9), (3, 'y', 9), (4, None, 5), (5, None, 6)]]
+        self.assertEqual(previous_values(rows), {1: None, 2: 1, 3: 1, 4: 9, 5: 5})

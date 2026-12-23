@@ -114,8 +114,8 @@ def get_inspection_progress(storage, incoming_dir, inspection_id, *, image_id):
 
     from pc_api.previous_readings import previous_values
     with storage.connection() as conn:
-        history = conn.execute('SELECT id, device_id, value, status, corrected_value, captured_at, received_at, timestamp FROM meter_readings').fetchall()
-    fields = ('id', 'device_id', 'value', 'status', 'corrected_value', 'captured_at', 'received_at', 'timestamp')
+        history = conn.execute('SELECT id, device_id, value, status, corrected_value, captured_at, received_at, timestamp, inspection_id FROM meter_readings').fetchall()
+    fields = ('id', 'device_id', 'value', 'status', 'corrected_value', 'captured_at', 'received_at', 'timestamp', 'inspection_id')
     previous = previous_values([SimpleNamespace(**dict(zip(fields, row))) for row in history])
     for reading in readings:
         reading.previous_value = previous.get(reading.id)
