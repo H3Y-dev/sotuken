@@ -225,6 +225,10 @@ export function fetchReading(id: string, signal?: AbortSignal): Promise<Reading>
   return apiJson<Reading>(`/api/v1/readings/${encodeURIComponent(id)}`, { signal });
 }
 
+export function correctReading(id: string, value: number | null): Promise<Reading> {
+  return apiJson<Reading>(`/api/v1/readings/${encodeURIComponent(id)}/correction`, { method: "PUT", body: JSON.stringify({ value }) });
+}
+
 export function fetchRuntime(signal?: AbortSignal): Promise<RuntimeStatus> {
   return apiJson<RuntimeStatus>("/api/v1/runtime", { signal });
 }

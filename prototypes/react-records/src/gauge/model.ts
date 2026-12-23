@@ -14,6 +14,8 @@ export type ReadStatus = InspectionReadStatus;
 export type Receive = "receiving" | "short" | "complete";
 
 export interface MeterResult {
+  readingRowId?: string | null;
+  correctedValue?: number | null;
   key: string;
   /** ルート上の順番。ルート外・ルートなし・削除済みルートでは付けない */
   seq?: number;
@@ -80,6 +82,8 @@ export function toMeter(row: InspectionMeter): MeterResult {
   );
   return {
     key: row.key,
+    readingRowId: row.reading_row_id,
+    correctedValue: row.corrected_value,
     seq: row.seq ?? undefined,
     offRoute: row.off_route,
     id: row.device_id ?? "",

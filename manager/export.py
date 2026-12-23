@@ -231,9 +231,11 @@ def export_inspection_csv(rows, out_dir=None, now=None) -> str:
                                          dir=directory, suffix=".tmp", delete=False) as stream:
             temporary = Path(stream.name)
             writer = csv.writer(stream, lineterminator="\r\n")
-            writer.writerow(["メーター名称", "読み取り値", "状態", "取込時刻", "画像参照"])
+            writer.writerow(["メーター名称", "読み取り値", "訂正値", "採用値", "状態", "取込時刻", "画像参照"])
             for row in rows:
-                writer.writerow([safe_cell(row["display_name"]), safe_cell(row.get("value")),
+                corrected = row.get("corrected_value")
+                writer.writerow([safe_cell(row["display_name"]), safe_cell(row.get("value")), safe_cell(corrected),
+                                 safe_cell(corrected if corrected is not None else row.get("value")),
                                  safe_cell(row["status_label"]), safe_cell(row.get("timestamp")),
                                  safe_cell(row.get("image_path"))])
         suffix = 1

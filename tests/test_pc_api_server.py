@@ -82,6 +82,19 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(body['error']['code'], 'unauthenticated')
             self.assertTrue(body['error']['request_id'])
 
+    def test_correction_is_per_reading_and_reversible(self):
+        with self.connection() as conn:
+            conn.execute("UPDATE meter_readings SET image_sha256='same', status='failed', input_method='auto' WHERE id IN (1, 2)")
+        path = '/api/v1/readings/1/correction'
+        headers = {'Content-Type': 'application/json'}
+        status, row, _ = self.request(path, 'PUT', headers, '{"value":0}')
+        self.assertEqual(status, 200)
+        self.assertEqual((row['value'], row['corrected_value'], row['status'], row['input_method']), (.5, 0, 'failed', 'corrected'))
+        self.assertEqual(self.request('/api/v1/readings/2')[1]['corrected_value'], None)
+        self.assertEqual(self.request(path, 'PUT', headers, '{"value":true}')[0], 422)
+        self.assertEqual(self.request(path, 'PUT', headers, '{"value":null}')[1]['input_method'], 'auto')
+        self.assertIsNone(self.request('/api/v1/readings/1')[1]['corrected_value'])
+
     def test_origin_host_forwarding(self):
         for headers in ({'Host':'localhost:8766'}, {'Origin':'null'}, {'Origin':'https://evil.example'},
                         {'Forwarded':'host=evil'}, {'X-Forwarded-Host':'evil'}):

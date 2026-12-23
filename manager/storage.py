@@ -59,6 +59,8 @@ class MeterReading:
     inspection_id: Optional[str] = None
     inspection_name: Optional[str] = None
     route_id: Optional[str] = None
+    corrected_value: Optional[float] = None
+    original_input_method: Optional[str] = None
 
 
 class Storage:
@@ -117,6 +119,8 @@ class Storage:
             ("inspection_id", "TEXT"),
             ("inspection_name", "TEXT"),
             ("route_id", "TEXT"),
+            ("corrected_value", "REAL"),
+            ("original_input_method", "TEXT"),
         )
         device_additional_columns = (
             ("tolerance_min", "REAL"),
@@ -367,7 +371,7 @@ class Storage:
                    reading_id, status, input_method, confidence, failure_stage, failure_code,
                    failure_detail, pipeline_version, log_path, overlay_path,
                    device_id, device_id_source, device_id_issue, captured_at, received_at, image_rel,
-                   inspection_id, inspection_name, route_id
+                   inspection_id, inspection_name, route_id, corrected_value, original_input_method
             FROM meter_readings
             ORDER BY id DESC
             """
@@ -408,6 +412,8 @@ class Storage:
                     inspection_id=row[24],
                     inspection_name=row[25],
                     route_id=row[26],
+                    corrected_value=row[27],
+                    original_input_method=row[28],
                 )
             )
         return results

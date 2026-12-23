@@ -21,7 +21,7 @@ _PROGRESS_PATH_RE = re.compile(r'/api/v1/inspections/([^/]+)/progress')
 _PROGRESS_READING_COLUMNS = (
     'id', 'device_id', 'device_name', 'device_id_source', 'value', 'status',
     'stage', 'image_sha256', 'captured_at', 'received_at', 'timestamp',
-    'inspection_name', 'route_id', 'image_path', 'overlay_path',
+    'inspection_name', 'route_id', 'image_path', 'overlay_path', 'corrected_value',
 )
 
 

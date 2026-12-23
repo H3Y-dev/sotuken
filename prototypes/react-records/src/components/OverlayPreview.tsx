@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/StatusBadge";
-import { describeApiError, fetchImageBlobUrl, fetchReading } from "@/api/client";
+import { correctReading, describeApiError, fetchImageBlobUrl, fetchReading } from "@/api/client";
 import type { Reading } from "@/api/types";
 import { displayNameOf, formatDateTime, readingTimestamp, statusLabelOf } from "@/lib/records";
 
@@ -22,11 +22,11 @@ const emptySlot = (hasId: boolean): ImageSlot => ({
   error: "",
 });
 
-export type PreviewPhoto = { name: string; deviceId: string | null; imageId: string | null; overlayImageId: string | null };
+export type PreviewPhoto = { name: string; deviceId: string | null; imageId: string | null; overlayImageId: string | null; readingId?: string | null };
 
-export function OverlayPreview(props: { reading: Reading; photo?: never; onClose: () => void } | { photo: PreviewPhoto; reading?: never; onClose: () => void }) {
+export function OverlayPreview(props: ({ reading: Reading; photo?: never } | { photo: PreviewPhoto; reading?: never }) & { onClose: () => void; onChanged?: () => void }) {
   const onClose = props.onClose;
-  const readingId = props.reading?.id;
+  const readingId = props.reading?.id ?? props.photo?.readingId ?? undefined;
   const imageId = props.photo?.imageId ?? null;
   const overlayImageId = props.photo?.overlayImageId ?? null;
   const [detail, setDetail] = useState<Reading | null>(props.reading ?? null);
@@ -36,6 +36,9 @@ export function OverlayPreview(props: { reading: Reading; photo?: never; onClose
   const [original, setOriginal] = useState<ImageSlot>(() => emptySlot(Boolean(props.reading?.image_id ?? imageId)));
   const [overlay, setOverlay] = useState<ImageSlot>(() => emptySlot(Boolean(props.reading?.overlay_image_id ?? overlayImageId)));
   const [detailError, setDetailError] = useState("");
+  const [correction, setCorrection] = useState("");
+  const [correctionError, setCorrectionError] = useState("");
+  const [saving, setSaving] = useState(false);
   const [loadedAt, setLoadedAt] = useState<Record<string, string>>({});
 
   const photoMode = Boolean(props.photo);
@@ -60,7 +63,7 @@ export function OverlayPreview(props: { reading: Reading; photo?: never; onClose
       let resultId = overlayImageId;
       if (readingId !== undefined) try {
         const row = await fetchReading(readingId, controller.signal);
-        if (!controller.signal.aborted) setDetail(row);
+        if (!controller.signal.aborted) { setDetail(row); setCorrection(row.corrected_value == null ? "" : String(row.corrected_value)); }
         originalId = row.image_id;
         resultId = row.overlay_image_id;
       } catch (err) {
@@ -121,6 +124,19 @@ export function OverlayPreview(props: { reading: Reading; photo?: never; onClose
   const showOverlay = mode === "both" || mode === "overlay";
   const name = detail ? displayNameOf(detail) : displayNameOf({ device_name: props.photo?.name ?? "" });
   const deviceId = detail?.device_id ?? props.photo?.deviceId;
+  const saveCorrection = async (clear: boolean) => {
+    if (!detail || saving) return;
+    if (!clear && (correction.trim() === "" || !Number.isFinite(Number(correction)))) {
+      setCorrectionError("数値を入力してください。"); return;
+    }
+    setSaving(true); setCorrectionError("");
+    try {
+      const updated = await correctReading(detail.id, clear ? null : Number(correction));
+      setDetail(updated); setCorrection(updated.corrected_value == null ? "" : String(updated.corrected_value));
+      props.onChanged?.();
+    } catch (err) { setCorrectionError(describeApiError(err)); }
+    finally { setSaving(false); }
+  };
 
   return (
     <div
@@ -168,6 +184,16 @@ export function OverlayPreview(props: { reading: Reading; photo?: never; onClose
             詳細再取得エラー: {detailError}
           </p>
         )}
+
+        {detail && <div className="flex flex-wrap items-end gap-3 rounded-md border border-hairline p-3">
+          <label className="flex flex-col gap-1">訂正値
+            <input aria-label="訂正値" type="number" step="any" value={correction} onChange={(e) => setCorrection(e.target.value)} className="rounded border border-hairline bg-white px-3 py-2 text-black" />
+          </label>
+          <Button type="button" disabled={saving} onClick={() => void saveCorrection(false)}>訂正を保存</Button>
+          {detail.corrected_value != null && <Button type="button" variant="outline" disabled={saving} onClick={() => void saveCorrection(true)}>訂正を取り消す</Button>}
+          <span>自動値: {detail.value ?? "—"} ／ 訂正値: {detail.corrected_value ?? "—"}</span>
+          {correctionError && <p role="alert">{correctionError}</p>}
+        </div>}
 
         <div className="flex flex-wrap items-center gap-2" role="group" aria-label="表示切り替え">
           {(

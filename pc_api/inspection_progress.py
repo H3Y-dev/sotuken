@@ -392,6 +392,8 @@ def build_inspection_progress(storage, incoming_dir, inspection_id, readings, ha
             'image_id': image_id(latest_row, 'original') if latest_row is not None and _field(latest_row, 'image_path') else None,
             'overlay_image_id': image_id(latest_row, 'overlay') if latest_row is not None and _field(latest_row, 'overlay_path') else None,
             'key': grp['key'],
+            'reading_row_id': str(_field(latest_row, 'id')) if latest_row is not None else None,
+            'corrected_value': _field(latest_row, 'corrected_value') if latest_row is not None else None,
             'seq': seq,
             'off_route': off_route,
             'device_id': dev_id,

@@ -131,11 +131,12 @@ function MeterCard({ m, id, number, onPhoto }: { m: MeterResult; id: string; num
       <Stages m={m} kind={kind} />
 
       <p className="flex flex-wrap gap-x-4 text-steel">
+        {m.correctedValue != null && <span>訂正値 <strong>{m.correctedValue}</strong>{unit ? ` ${unit}` : ""}</span>}
         <span>出所 {m.sources.length ? m.sources.map((s) => SOURCE_LABEL[s]).join("・") : "なし"}</span>
         <span>撮影 <span className="g-num">{time(m.capturedAt)}</span></span>
         {m.photos > 1 && <span>写真 {m.photos}枚</span>}
       </p>
-      {(m.imageId || m.overlayImageId) && (
+      {(m.imageId || m.overlayImageId || m.readingRowId) && (
         <Button type="button" variant="outline" size="field" className="self-start"
           aria-label={`${m.seq !== undefined ? `No.${m.seq}` : `ルート外${number}`} ${displayNameOf({ device_name: m.name })}${m.id ? `（${m.id}）` : ""}の写真`}
           onClick={(event) => onPhoto(m, event.currentTarget)}>写真</Button>
@@ -227,11 +228,11 @@ function Pipeline({ ins }: { ins: Inspection }) {
   );
 }
 
-export function GaugeDetail({ ins, onExport, exporting, exportError, savedFile }: { ins: Inspection; onExport: (save: boolean) => void; exporting: boolean; exportError: string; savedFile: string }) {
+export function GaugeDetail({ ins, onExport, exporting, exportError, savedFile, onChanged }: { ins: Inspection; onExport: (save: boolean) => void; exporting: boolean; exportError: string; savedFile: string; onChanged?: () => void }) {
   const [order, setOrder] = useState("route");
   const [selected, setSelected] = useState<{ photo: PreviewPhoto; trigger: HTMLButtonElement } | null>(null);
   const onPhoto = (m: MeterResult, trigger: HTMLButtonElement) => setSelected({
-    photo: { name: m.name, deviceId: m.id || null, imageId: m.imageId, overlayImageId: m.overlayImageId }, trigger,
+    photo: { name: m.name, deviceId: m.id || null, imageId: m.imageId, overlayImageId: m.overlayImageId, readingId: m.readingRowId }, trigger,
   });
   const closePhoto = () => {
     if (selected && document.contains(selected.trigger)) selected.trigger.focus();
@@ -312,7 +313,7 @@ export function GaugeDetail({ ins, onExport, exporting, exportError, savedFile }
           </div>
         </>
       )}
-      {selected && createPortal(<OverlayPreview photo={selected.photo} onClose={closePhoto} />, document.body)}
+      {selected && createPortal(<OverlayPreview photo={selected.photo} onClose={closePhoto} onChanged={onChanged} />, document.body)}
     </section>
   );
 }

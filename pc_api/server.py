@@ -40,7 +40,7 @@ READING_COLUMNS = (
     'id timestamp device_name value stage image_path image_sha256 reading_id status input_method '
     'confidence failure_stage failure_code failure_detail pipeline_version log_path overlay_path '
     'device_id device_id_source device_id_issue captured_at received_at image_rel '
-    'inspection_id inspection_name route_id').split()
+    'inspection_id inspection_name route_id corrected_value original_input_method').split()
 SELECT_READINGS = 'SELECT ' + ', '.join(READING_COLUMNS) + ' FROM meter_readings'
 
 
@@ -220,7 +220,7 @@ class PCAPI:
 
     def dto(self, row):
         fields = ('reading_id device_name device_id captured_at timestamp received_at value '
-                  'status stage confidence failure_stage inspection_id inspection_name route_id').split()
+                  'status stage confidence failure_stage inspection_id inspection_name route_id corrected_value input_method').split()
         result = {key: getattr(row, key, None) for key in fields}
         for key, value in result.items():
             if isinstance(value, float) and not math.isfinite(value):
@@ -325,6 +325,21 @@ class PCAPI:
                 raise APIError(400, 'invalid_request')
             from pc_api.manual_routes import dispatch_manual_reading
             return dispatch_manual_reading(self, body)
+        correction = re.fullmatch(r'/api/v1/readings/([0-9]+)/correction', path)
+        if correction and method == 'PUT' and not url.query:
+            if not isinstance(body, dict) or set(body) != {'value'}:
+                raise APIError(400, 'invalid_request')
+            value = body['value']
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value)):
+                raise APIError(422, 'validation_failed')
+            with _DeviceWriteStorage(self.storage.path).connection() as conn:
+                cur = conn.execute(
+                    "UPDATE meter_readings SET original_input_method = CASE WHEN corrected_value IS NULL AND ? IS NOT NULL THEN input_method WHEN ? IS NULL THEN NULL ELSE original_input_method END, "
+                    "input_method = CASE WHEN ? IS NULL THEN CASE WHEN corrected_value IS NOT NULL THEN original_input_method ELSE input_method END ELSE 'corrected' END, corrected_value = ? WHERE id = ?",
+                    (value, value, value, value, int(correction.group(1))))
+                if not cur.rowcount:
+                    raise APIError(404, 'not_found')
+            return 200, self.dto(self.storage.reading(int(correction.group(1)))), None
         if method != 'GET':
             raise APIError(400, 'invalid_request')
         if path in ('/api/v1/runtime', '/api/v1/usb/status'):
@@ -411,6 +426,7 @@ class PCAPI:
                     )
                     is_manual_upload = (
                         parsed_url.path == '/api/v1/manual-readings' and self.command == 'POST')
+                    is_correction = self.command == 'PUT' and bool(re.fullmatch(r'/api/v1/readings/[0-9]+/correction', parsed_url.path))
                     max_body_bytes = (20 * 1024 * 1024 if is_manual_upload
                                       else 65536 if is_route_write else 16384 if is_device_write
                                       else 4096 if is_csv_write else 1024)
@@ -474,7 +490,7 @@ class PCAPI:
                                 raw = self.rfile.read(int(length))
                                 body_read = len(raw)
                                 request_body = (content_type, raw)
-                            elif is_device_write or is_csv_write or is_route_write:
+                            elif is_device_write or is_csv_write or is_route_write or is_correction:
                                 request_body = read_json_body()
                             elif self.command in ('POST', 'PUT', 'PATCH', 'DELETE') or int(length):
                                 if read_json_body() != {}:
