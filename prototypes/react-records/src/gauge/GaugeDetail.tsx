@@ -230,6 +230,7 @@ function Pipeline({ ins }: { ins: Inspection }) {
 
 export function GaugeDetail({ ins, onExport, exporting, exportError, savedFile, onChanged }: { ins: Inspection; onExport: (save: boolean) => void; exporting: boolean; exportError: string; savedFile: string; onChanged?: () => void }) {
   const [order, setOrder] = useState("route");
+  const [attentionOnly, setAttentionOnly] = useState(false);
   const [selected, setSelected] = useState<{ photo: PreviewPhoto; trigger: HTMLButtonElement } | null>(null);
   const onPhoto = (m: MeterResult, trigger: HTMLButtonElement) => setSelected({
     photo: { name: m.name, deviceId: m.id || null, imageId: m.imageId, overlayImageId: m.overlayImageId, readingId: m.readingRowId }, trigger,
@@ -245,8 +246,9 @@ export function GaugeDetail({ ins, onExport, exporting, exportError, savedFile, 
     const byRoute = [...list].sort((a, b) => (a.seq ?? Number.MAX_SAFE_INTEGER) - (b.seq ?? Number.MAX_SAFE_INTEGER));
     return order === "route" ? byRoute : byRoute.sort((a, b) => severity(a) - severity(b));
   };
-  const onRoute = sort(ins.meters.filter((m) => !m.offRoute));
-  const extra = sort(ins.meters.filter((m) => m.offRoute));
+  const visible = ins.meters.filter((m) => !attentionOnly || ["warn", "fail"].includes(judge(m).kind));
+  const onRoute = sort(visible.filter((m) => !m.offRoute));
+  const extra = sort(visible.filter((m) => m.offRoute));
   const unsequenced = [...onRoute, ...extra].filter((m) => m.seq === undefined);
   const grid = "grid grid-cols-[repeat(auto-fill,minmax(min(100%,380px),1fr))] gap-4";
 
@@ -292,6 +294,7 @@ export function GaugeDetail({ ins, onExport, exporting, exportError, savedFile, 
         <h2 className="text-xl font-bold">
           {hasRoute ? `ルートの機器 ${onRoute.length}台` : `撮影した機器 ${onRoute.length}台`}
         </h2>
+        <label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={attentionOnly} onChange={(e) => setAttentionOnly(e.target.checked)} />要確認・失敗だけに絞る</label>
         <ToggleGroup variant="field" spacing={0} value={[order]} onValueChange={(v) => v[0] && setOrder(v[0] as string)} aria-label="並び順">
           <ToggleGroupItem value="route" className="h-11 px-4 text-base">ルート順</ToggleGroupItem>
           <ToggleGroupItem value="severity" className="h-11 px-4 text-base">要確認を上に</ToggleGroupItem>
