@@ -17,6 +17,7 @@ import {
   downloadDeviceLabels,
   describeApiError,
   listDevices,
+  importDevicesCsv,
   updateDevice,
 } from "@/api/client";
 import type { Device, DeviceInput } from "@/api/types";
@@ -281,6 +282,10 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [submitError, setSubmitError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [csvText, setCsvText] = useState("");
+  const [csvResult, setCsvResult] = useState<Awaited<ReturnType<typeof importDevicesCsv>> | null>(null);
+  const [csvBusy, setCsvBusy] = useState(false);
+  const [csvError, setCsvError] = useState("");
 
   const loadDevices = useCallback(
     async (signal?: AbortSignal) => {
@@ -308,6 +313,30 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
     void loadDevices(controller.signal);
     return () => controller.abort();
   }, [loadDevices]);
+
+  const readCsv = async (file: File | undefined) => {
+    setCsvText(""); setCsvResult(null); setCsvError("");
+    if (!file) return;
+    if (file.size > 500000) { setCsvError("CSVは500 KB以内にしてください。"); return; }
+    setCsvBusy(true);
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+      setCsvText(text);
+      setCsvResult(await importDevicesCsv(text, false));
+    } catch (err) { setCsvError(err instanceof TypeError ? "UTF-8形式のCSVを選んでください。" : describeApiError(err)); }
+    finally { setCsvBusy(false); }
+  };
+
+  const applyCsv = async () => {
+    if (!csvResult || csvResult.errors.length || !csvText || csvBusy) return;
+    setCsvBusy(true); setCsvError("");
+    try {
+      const result = await importDevicesCsv(csvText, true);
+      setCsvResult(result);
+      if (result.applied) await loadDevices();
+    } catch (err) { setCsvError(describeApiError(err)); }
+    finally { setCsvBusy(false); }
+  };
 
   const openCreate = () => {
     setFormMode({ kind: "create" });
@@ -422,6 +451,19 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
       </div>
 
       {labelError && <p role="alert">{labelError}</p>}
+
+      <div className="devices-card flex flex-col gap-2">
+        <h2 className="text-lg font-bold">CSV一括登録</h2>
+        <p>UTF-8のCSVを選択してください。列名: device_id, device_name, unit, min_value, max_value, tolerance_min, tolerance_max（IDと機器名以外は省略可）</p>
+        <label>CSVファイル <input type="file" accept=".csv,text/csv" disabled={csvBusy} onChange={(e) => void readCsv(e.target.files?.[0])} /></label>
+        {csvBusy && <p>確認中…</p>}
+        {csvError && <p role="alert">{csvError}</p>}
+        {csvResult && <>
+          {csvResult.applied ? <p role="status">{csvResult.count}件を登録しました。</p> : <p>{csvResult.errors.length ? `エラーのない行は${csvResult.count}件です。エラーを修正して再度選択してください。` : `${csvResult.count}件を登録できます。内容を確認して登録してください。`}</p>}
+          {csvResult.errors.length > 0 && <ul role="alert">{csvResult.errors.map((err, index) => <li key={`${err.line}-${index}`}>{err.line}行目: {err.message}</li>)}</ul>}
+          {!csvResult.applied && <Button type="button" size="field" className="self-start" disabled={csvBusy || csvResult.errors.length > 0} onClick={() => void applyCsv()}>CSVを登録する</Button>}
+        </>}
+      </div>
 
       {formMode && (
         <form

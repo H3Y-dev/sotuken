@@ -264,6 +264,10 @@ export function createDevice(input: DeviceInput & { device_id: string }): Promis
   });
 }
 
+export function importDevicesCsv(csv: string, apply: boolean): Promise<{ errors: { line: number; message: string }[]; count: number; applied: boolean }> {
+  return apiJson('/api/v1/devices/import', { method: 'POST', body: JSON.stringify({ csv, apply }) });
+}
+
 export function updateDevice(id: string, input: DeviceInput): Promise<Device> {
   return apiJson<Device>(`/api/v1/devices/id-${encodeURIComponent(id)}`, {
     method: "PUT",
