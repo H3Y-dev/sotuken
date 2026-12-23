@@ -87,22 +87,32 @@ def _pose_needle_angle(center, ticks, pose_result, result):
 def _finalize_optional(result, pose_result, pose_mode, processed_img, use_vlm, vlm_check,
                        known_range):
     """pose の値チェック・fallback と VLM の範囲チェックを、オプトイン時だけ結果へ足す。"""
+    detected = _valid_range(result.get('min_value'), result.get('max_value'))
+    range_conflict = (known_range is not None and detected is not None
+                      and any(not math.isclose(a, b, rel_tol=1e-6, abs_tol=1e-6)
+                              for a, b in zip(known_range, detected)))
+    if known_range is not None:
+        result['known_range_check'] = {
+            'registered': list(known_range),
+            'detected': list(detected) if detected is not None else None,
+            'status': ('unavailable' if detected is None else
+                       'conflict' if range_conflict else 'match'),
+        }
+    if range_conflict:
+        # 台帳が誤っている可能性もあるため、どちらを採っても確認を求める。
+        result['scale_confident'] = False
     if 'pose' in result:
         entry = result['pose']
-        detected = _valid_range(result.get('min_value'), result.get('max_value'))
         pose_range = known_range or detected
         v_pose = (pose_detector.pose_value(pose_result, pose_range[0], pose_range[1],
                                            cw=entry.get('cw', True))
                   if pose_range is not None else None)
         entry['value'] = v_pose
-        shrunk = (known_range is not None and detected is not None
-                  and (detected[1] < known_range[1] - 1e-6
-                       or detected[0] > known_range[0] + 1e-6))
         # fallback で value を上書きする前に、古典方式の値を退避しておく。
         # 退避しないと pose 値どうしの自己比較になり、diff_fs が常に 0 になる。
         classical_value = result.get('value')
         if (pose_mode == 'fallback' and v_pose is not None
-                and (classical_value is None or shrunk)):
+                and (classical_value is None or range_conflict)):
             result['min_value'] = pose_range[0]
             result['max_value'] = pose_range[1]
             result['value'] = v_pose

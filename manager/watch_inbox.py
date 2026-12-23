@@ -14,9 +14,10 @@ from typing import Any, Dict, Optional
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from manager.watcher import FolderWatcher
+from manager import watcher as watcher_module
 from manager.sidecar import SidecarMetadata
 from manager.batch import calculate_file_hash
-from manager.ingest import apply_sidecar, ingest_result
+from manager.ingest import apply_sidecar, ingest_result, registered_range
 from manager.storage import Storage
 
 
@@ -52,6 +53,8 @@ def main():
         action="store_true",
         help="VLM（Ollama）を使用する場合は指定（デフォルトはFalse）",
     )
+    parser.add_argument("--pose-model", default=None,
+                        help="台帳の範囲と食い違う場合の救済に使う pose ONNX")
     args = parser.parse_args()
 
     watch_dir = os.path.abspath(args.watch_dir)
@@ -118,6 +121,12 @@ def main():
             apply_sidecar(storage, calculate_file_hash(img_path), sidecar)
             print("  [DB保存] 既存記録へ機器名・真値を反映しました（記録は増やしません）")
 
+    def run_with_registry(img_path, sidecar):
+        known = registered_range(storage, img_path, sidecar)
+        options = ({"known_min": known[0], "known_max": known[1],
+                    "pose_model": args.pose_model} if known else {})
+        return watcher_module.execute_pipeline(img_path, use_vlm=args.use_vlm, **options)
+
     watcher = FolderWatcher(
         watch_dir=watch_dir,
         on_pipeline_result=on_pipeline_result,
@@ -125,6 +134,7 @@ def main():
         auto_run_pipeline=True,
         use_vlm=args.use_vlm,
         skip_pipeline_if=skip_pipeline_if,
+        pipeline_runner=run_with_registry,
     )
 
     initial_images = watcher.scan_existing()

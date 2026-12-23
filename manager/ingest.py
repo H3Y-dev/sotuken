@@ -18,10 +18,32 @@ from manager.record import judge_failure, judge_input_method, judge_status
 from manager.batch import calculate_file_hash
 from manager.image_store import store_image
 from manager.overlay import imread_ja, save_overlay
-from manager.devices import register_device, validate_device_id
+from manager.devices import get_device, register_device, validate_device_id
 from manager.qr_decode import read_device_qr, issue_for
 
 UNKNOWN_DEVICE = "unknown"
+
+
+def registered_range(storage, image_path, sidecar):
+    """取り込みと同じID優先順で台帳を参照する。未登録・不正な範囲は使わない。"""
+    import math
+    if storage is None:
+        return None
+    device_id, _, _ = _sidecar_identity(sidecar)
+    if not device_id:
+        qr = read_device_qr(image_path)
+        if qr.status == 'found' and qr.device_id.lower() != UNKNOWN_DEVICE:
+            device_id = qr.device_id
+    if not device_id:
+        return None
+    device = get_device(storage, device_id)
+    if not device:
+        return None
+    try:
+        lo, hi = float(device['min_value']), float(device['max_value'])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (lo, hi) if math.isfinite(lo) and math.isfinite(hi) and lo < hi else None
 
 
 def device_name_from_sidecar(sidecar: Optional[SidecarMetadata]) -> str:

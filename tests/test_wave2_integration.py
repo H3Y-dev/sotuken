@@ -219,6 +219,7 @@ class TestPose(PipelineBase):
         self.assertEqual(result['max_value'], 100)
         self.assertEqual(result['pose']['used'], 'fallback')
         self.assertFalse(result['scale_confident'])
+        self.assertEqual(result['known_range_check']['status'], 'unavailable')
 
     def test_fallback_replaces_shrunken_range(self):
         pose = make_pose_result()
@@ -228,6 +229,27 @@ class TestPose(PipelineBase):
         self.assertAlmostEqual(result['value'], 75.0)
         self.assertEqual(result['max_value'], 150)
         self.assertEqual(result['pose']['used'], 'fallback')
+
+    def test_fallback_replaces_expanded_range_and_flags_conflict(self):
+        self.scale = dict(self.scale, max_value=200)
+        with patch('meter_pipeline.pose_detector.detect', return_value=(make_pose_result(), 'ok')):
+            result = self.read(pose_model='m.onnx', pose_mode='fallback',
+                               known_min=0, known_max=100)
+        self.assertAlmostEqual(result['value'], 50)
+        self.assertEqual(result['pose']['used'], 'fallback')
+        self.assertFalse(result['scale_confident'])
+        self.assertEqual(result['known_range_check']['status'], 'conflict')
+        self.assertEqual(result['known_range_check']['detected'], [0, 200])
+
+    def test_range_conflict_is_flagged_without_pose(self):
+        result = self.read(known_min=0, known_max=200)
+        self.assertFalse(result['scale_confident'])
+        self.assertEqual(result['max_value'], 100)
+
+    def test_matching_or_invalid_range_does_not_flag(self):
+        for bounds in ((0, 100), (100, 0), (None, None)):
+            result = self.read(known_min=bounds[0], known_max=bounds[1])
+            self.assertTrue(result['scale_confident'])
 
     def test_check_mode_without_local_pose_does_not_touch_global(self):
         pose = make_pose_result()

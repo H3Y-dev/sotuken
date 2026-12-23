@@ -6,7 +6,8 @@ import numpy as np
 import meter_pipeline
 
 
-def execute_pipeline(image_path: str, use_vlm: bool = False) -> Dict[str, Any]:
+def execute_pipeline(image_path: str, use_vlm: bool = False, *, known_min=None,
+                     known_max=None, pose_model=None) -> Dict[str, Any]:
     """
     画像ファイルパスを受け取り、meter_pipeline.read_meter を実行して結果を返す。
     日本語パス等に対応するため cv2.imdecode を使用。
@@ -37,7 +38,12 @@ def execute_pipeline(image_path: str, use_vlm: bool = False) -> Dict[str, Any]:
         }
 
     try:
-        result = meter_pipeline.read_meter(img, use_vlm=use_vlm)
+        options = {}
+        if known_min is not None and known_max is not None:
+            options.update(known_min=known_min, known_max=known_max)
+            if pose_model:
+                options.update(pose_model=pose_model, pose_mode='fallback')
+        result = meter_pipeline.read_meter(img, use_vlm=use_vlm, **options)
         return result
     except Exception as e:
         return {

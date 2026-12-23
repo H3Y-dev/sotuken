@@ -341,7 +341,7 @@ class TestMakeDemoDbIntegration(unittest.TestCase):
                 f"sys.path.insert(0, {str(repo)!r})",
                 "from unittest.mock import patch",
                 "import manager.watcher as mw",
-                "def fake_pipe(path, use_vlm=False):",
+                "def fake_pipe(path, use_vlm=False, **kwargs):",
                 "    with open(path, 'rb') as f:",
                 "        data = f.read(16)",
                 "    return {'stage': 'ok', 'value': 12.3} if data.startswith(b'\\x89PNG') else {'stage': 'image_unreadable', 'value': None}",
