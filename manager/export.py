@@ -172,7 +172,8 @@ def latest_per_device(readings) -> list[dict]:
         name = (row.get("device_name") or "").strip()
         is_unnamed = not name or name == UNKNOWN_DEVICE
         row["display_name"] = "名前なし" if is_unnamed else name
-        label = labels.get(row.get("status"), "要確認")
+        # 人が訂正した記録は failed / 要確認扱いにしない（status 自体は変えない）
+        label = "正常" if row.get("corrected_value") is not None else labels.get(row.get("status"), "要確認")
         row["status_label"] = "要確認" if is_unnamed and label != "失敗" else label
         if is_unnamed:
             unnamed.append(row)

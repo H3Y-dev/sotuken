@@ -5,6 +5,7 @@ import math
 from manager.export import _reading_time
 from manager.ingest import UNKNOWN_DEVICE
 from manager.routes import arrived_manifest_devices, get_manifest, get_route, route_progress
+from pc_api.previous_readings import adopted_value
 from pc_api.server import APIError
 
 _MAX_MANIFEST_PHOTOS = 10000
@@ -429,8 +430,7 @@ def build_inspection_progress(storage, incoming_dir, inspection_id, readings, ha
 
 def _judge_meter(meter):
     stage = meter['stage']
-    val = meter['value']
-    status = meter['read_status']
+    val, status = adopted_value(meter['value'], meter['read_status'], meter.get('corrected_value'))
     dev_id = meter['device_id'] or ''
     scale = meter['scale']
     tol = meter['tolerance']
@@ -472,7 +472,7 @@ def summarize_progress(progress):
     for d in devices:
         kind, out_of_tol = _judge_meter(d)
         stage = d['stage']
-        val = d['value']
+        val, _ = adopted_value(d['value'], d['read_status'], d.get('corrected_value'))
         is_rec = stage >= 4 and val is not None and math.isfinite(val) and kind != 'fail'
 
         if d['seq'] is not None:

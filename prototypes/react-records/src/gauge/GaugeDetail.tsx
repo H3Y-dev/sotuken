@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { OverlayPreview, type PreviewPhoto } from "@/components/OverlayPreview";
 import { displayNameOf } from "@/lib/records";
 import { ArrowLeft, ChevronRight, CirclePlus, Info } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -64,13 +65,13 @@ function MeterCard({ m, id, number, onPhoto }: { m: MeterResult; id: string; num
   const { kind, reasons, outOfTolerance } = judge(m);
   const hasValue = m.value !== null && kind !== "fail" && kind !== "missing";
   const unit = unitOf(m);
-  const effective = m.correctedValue ?? (m.status === "failed" ? null : m.value);
-  const sudden = isSuddenChange(m.previousValue, effective, m.scale);
+  const sudden = isSuddenChange(m.previousValue, m.value, m.scale);
   const tol = range(m);
   const label = [
     who(m),
     outOfTolerance ? "許容範囲外" : kind === "ok" && !tol ? "読取済。許容範囲 未設定" : kind === "wait" ? reasons[0] : KIND[kind].label,
     hasValue ? `読み取り値 ${m.value}${unit ? ` ${unit}` : ""}` : "",
+    m.correctedValue != null ? "訂正済み" : "",
     hasValue && tol ? `許容 ${tol}` : "",
     hasValue && outOfTolerance ? "許容範囲外" : "",
   ]
@@ -89,6 +90,7 @@ function MeterCard({ m, id, number, onPhoto }: { m: MeterResult; id: string; num
         </div>
         <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
           <StatusBadge kind={kind} outOfTolerance={outOfTolerance} unset={!tol} label={kind === "wait" ? reasons[0] : undefined} />
+          {m.correctedValue != null && <Badge variant="tag" size="field">訂正済み</Badge>}
           {m.offRoute && <OffRouteBadge />}
         </div>
       </div>
@@ -137,7 +139,7 @@ function MeterCard({ m, id, number, onPhoto }: { m: MeterResult; id: string; num
 
       <p className="flex flex-wrap gap-x-4 text-steel">
         {m.correctedValue != null && <span>訂正値 <strong>{m.correctedValue}</strong>{unit ? ` ${unit}` : ""}</span>}
-        {m.previousValue != null && <span>前回 {m.previousValue}{unit ? ` ${unit}` : ""} {m.correctedValue != null || (m.value != null && m.status !== "failed") ? `／ 差 ${Number(((m.correctedValue ?? m.value)! - m.previousValue).toPrecision(10))}` : ""}</span>}
+        {m.previousValue != null && <span>前回 {m.previousValue}{unit ? ` ${unit}` : ""} {m.value != null ? `／ 差 ${Number((m.value - m.previousValue).toPrecision(10))}` : ""}</span>}
         <span>出所 {m.sources.length ? m.sources.map((s) => SOURCE_LABEL[s]).join("・") : "なし"}</span>
         <span>撮影 <span className="g-num">{time(m.capturedAt)}</span></span>
         {m.photos > 1 && <span>写真 {m.photos}枚</span>}

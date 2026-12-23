@@ -51,10 +51,15 @@ export function displayNameOf(r: Pick<Reading, "device_name">): string {
   return isUnnamedDevice(r.device_name) ? "名前なし" : r.device_name.trim();
 }
 
-export function statusLabelOf(r: Pick<Reading, "device_name" | "status">): StatusLabel {
+/** 採用値: 訂正値があればそれ、なければ失敗以外の自動値（pc_api/previous_readings.py の adopted_value と同じ） */
+export function adoptedValue(value: number | null, status: string | null, corrected?: number | null): number | null {
+  return corrected ?? (status === "failed" ? null : value);
+}
+
+export function statusLabelOf(r: Pick<Reading, "device_name" | "status" | "corrected_value">): StatusLabel {
   const unnamed = isUnnamedDevice(r.device_name);
   const label: StatusLabel =
-    r.status === "ok" ? "正常" : r.status === "failed" ? "失敗" : "要確認";
+    r.corrected_value != null || r.status === "ok" ? "正常" : r.status === "failed" ? "失敗" : "要確認";
   return unnamed && label !== "失敗" ? "要確認" : label;
 }
 

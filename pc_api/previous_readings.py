@@ -4,6 +4,13 @@ import math
 from manager.export import _reading_time
 
 
+def adopted_value(value, status, corrected):
+    """採用値と状態。有限な訂正値があれば採用して failed 扱いにしない（DBは書き換えない）。"""
+    if isinstance(corrected, (int, float)) and not isinstance(corrected, bool) and math.isfinite(corrected):
+        return float(corrected), 'ok'
+    return (None if status == 'failed' else value), status
+
+
 def previous_values(rows):
     ordered = []
     for row in rows:
@@ -20,8 +27,7 @@ def previous_values(rows):
     for _, row_id, row in ordered:
         device_id = row.device_id
         result[row_id] = previous.get(device_id)
-        corrected = getattr(row, 'corrected_value', None)
-        value = corrected if corrected is not None else (row.value if row.status != 'failed' else None)
+        value, _ = adopted_value(row.value, row.status, getattr(row, 'corrected_value', None))
         if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
             previous[device_id] = value
     return result

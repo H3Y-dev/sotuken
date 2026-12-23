@@ -5,6 +5,7 @@ import type {
   InspectionSource,
   InspectionState,
 } from "../api/types";
+import { adoptedValue } from "../lib/records";
 import { validRange, validTolerance } from "./judge";
 
 /** 0=計画のみ 1=撮った申告あり／未着 2=PCに到着（読み取り待ち） 4=DBに記録 */
@@ -77,7 +78,11 @@ function normalizeValueAndStatus(
 
 /** 実APIの InspectionMeter を画面用の MeterResult へ変換する */
 export function toMeter(row: InspectionMeter): MeterResult {
-  const { value, status } = normalizeValueAndStatus(row.stage, row.value, row.read_status);
+  const auto = normalizeValueAndStatus(row.stage, row.value, row.read_status);
+  // 訂正済みは採用値で判定する。失敗・不確かの扱いにはしない
+  const corrected = row.stage === 4 && row.corrected_value != null;
+  const value = adoptedValue(auto.value, auto.status, corrected ? row.corrected_value : null);
+  const status = corrected ? "ok" : auto.status;
   const sources = Array.from(
     new Set(row.sources.filter((s): s is Source => s === "phone_qr" || s === "manual" || s === "pc_qr")),
   );

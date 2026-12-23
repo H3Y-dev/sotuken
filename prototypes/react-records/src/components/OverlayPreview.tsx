@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/StatusBadge";
 import { correctReading, describeApiError, fetchImageBlobUrl, fetchReading } from "@/api/client";
 import type { Reading } from "@/api/types";
-import { displayNameOf, formatDateTime, readingTimestamp, statusLabelOf } from "@/lib/records";
+import { adoptedValue, displayNameOf, formatDateTime, readingTimestamp, statusLabelOf } from "@/lib/records";
 
 type ViewMode = "both" | "overlay" | "original";
 
@@ -158,6 +158,7 @@ export function OverlayPreview(props: ({ reading: Reading; photo?: never } | { p
                 {name}
               </h2>
               {detail && <StatusBadge label={statusLabelOf(detail)} />}
+              {detail?.corrected_value != null && <span className="text-base font-bold text-text">訂正済み</span>}
               {deviceId && (
                 <span className="g-num text-base text-steel">機器ID: {deviceId}</span>
               )}
@@ -167,7 +168,7 @@ export function OverlayPreview(props: ({ reading: Reading; photo?: never } | { p
               {" ・ "}
               {formatDateTime(readingTimestamp(detail))}
               {" ・ "}
-              値: <strong className="text-ink">{detail.value ?? "—"}</strong>
+              値: <strong className="text-ink">{adoptedValue(detail.value, detail.status, detail.corrected_value) ?? "—"}</strong>
               {detail.unit ? ` ${detail.unit}` : ""}
               {detail.confidence !== null ? ` ・ 確からしさ ${(detail.confidence * 100).toFixed(0)}%` : ""}
               {detail.failure_stage ? ` ・ 失敗段階 ${detail.failure_stage}` : ""}
