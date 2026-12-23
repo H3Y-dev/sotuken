@@ -14,6 +14,7 @@ import {
 import {
   ApiError,
   createDevice,
+  downloadDeviceLabels,
   describeApiError,
   listDevices,
   updateDevice,
@@ -232,6 +233,27 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
   const [devices, setDevices] = useState<Device[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [labelError, setLabelError] = useState("");
+  const [printing, setPrinting] = useState(false);
+
+  const downloadLabels = async () => {
+    setPrinting(true);
+    setLabelError("");
+    try {
+      const blob = await downloadDeviceLabels(devices.map((device) => device.device_id));
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "機器ラベル.pdf";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.code === "unauthenticated")) onAuthExpired?.();
+      setLabelError(describeApiError(err) || "ラベルの作成に失敗しました。");
+    } finally {
+      setPrinting(false);
+    }
+  };
 
   const [formMode, setFormMode] = useState<FormMode>(null);
   const [formValues, setFormValues] = useState<FormValues>(EMPTY_FORM);
@@ -352,6 +374,9 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
           </p>
         </div>
         <div className="devices-actions">
+          <Button type="button" size="field" variant="outline" disabled={loading || printing || devices.length === 0} onClick={() => void downloadLabels()}>
+            {printing ? "ラベル作成中…" : "機器ラベルを印刷"}
+          </Button>
           <Button
             type="button"
             size="field"
@@ -374,6 +399,8 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
           </Button>
         </div>
       </div>
+
+      {labelError && <p role="alert">{labelError}</p>}
 
       {formMode && (
         <form

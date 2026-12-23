@@ -334,8 +334,9 @@ def make_label_sheet(
     out_path : str | Path
         出力PDFのファイルパス。
     """
-    out_path = Path(out_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(out_path, (str, Path)):
+        out_path = Path(out_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
 
     font = find_japanese_font(size=40)
     id_font = find_japanese_font(size=26)

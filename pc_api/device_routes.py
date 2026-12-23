@@ -1,12 +1,15 @@
 """Device registry routes for PC API."""
 from urllib.parse import unquote
+from io import BytesIO
 
 from manager.devices import (
     DeviceConflict,
     create_device,
     list_devices,
     update_device,
+    get_device,
 )
+from manager.qr_label import make_label_sheet
 from pc_api.server import APIError
 
 _MAX_DEVICES = 1000
@@ -36,6 +39,22 @@ def _device_dto(row: dict) -> dict:
 
 def dispatch_devices(storage, method, path, body):
     """Dispatch authenticated /api/v1/devices* requests."""
+    if path == '/api/v1/devices/labels.pdf':
+        if method != 'POST' or not isinstance(body, dict) or set(body) != {'device_ids'}:
+            raise APIError(400, 'invalid_request')
+        ids = body['device_ids']
+        if (not isinstance(ids, list) or not ids or len(ids) > _MAX_DEVICES
+                or any(not isinstance(item, str) for item in ids) or len(set(ids)) != len(ids)):
+            raise APIError(422, 'validation_failed')
+        devices = []
+        for device_id in ids:
+            row = get_device(storage, device_id)
+            if row is None:
+                raise APIError(404, 'not_found')
+            devices.append((row['device_id'], row['device_name']))
+        output = BytesIO()
+        make_label_sheet(devices, output)
+        return 200, output.getvalue(), 'application/pdf'
     if path == '/api/v1/devices':
         if method == 'GET':
             rows = list_devices(storage, limit=_MAX_DEVICES + 1)

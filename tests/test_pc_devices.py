@@ -27,6 +27,17 @@ def _payload(**overrides):
 
 
 class PCDevicesTests(unittest.TestCase):
+    def test_labels_pdf_and_invalid_ids(self):
+        create_device(self.storage, 'D-1', _payload(device_name='圧力計'))
+        status, body = self._authed('/api/v1/devices/labels.pdf', 'POST', {'device_ids': ['D-1']})
+        self.assertEqual(status, 200)
+        self.assertTrue(body.startswith(b'%PDF-'))
+        for ids in ([], ['D-1', 'D-1'], [1]):
+            status, _ = self._authed('/api/v1/devices/labels.pdf', 'POST', {'device_ids': ids})
+            self.assertEqual(status, 422)
+        status, _ = self._authed('/api/v1/devices/labels.pdf', 'POST', {'device_ids': ['missing']})
+        self.assertEqual(status, 404)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

@@ -400,6 +400,7 @@ class PCAPI:
                         raise APIError(400, 'invalid_request')
                     is_device_write = (
                         (parsed_url.path == '/api/v1/devices' and self.command == 'POST')
+                        or (parsed_url.path == '/api/v1/devices/labels.pdf' and self.command == 'POST')
                         or (parsed_url.path.startswith('/api/v1/devices/id-') and self.command == 'PUT')
                     )
                     is_csv_write = self.command == 'POST' and bool(re.fullmatch(r'/api/v1/inspections/[^/]+/csv(?:/save)?', parsed_url.path))
