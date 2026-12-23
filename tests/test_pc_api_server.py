@@ -95,6 +95,12 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.request(path, 'PUT', headers, '{"value":null}')[1]['input_method'], 'auto')
         self.assertIsNone(self.request('/api/v1/readings/1')[1]['corrected_value'])
 
+    def test_correction_with_huge_number_is_400(self):
+        headers = {'Content-Type': 'application/json'}
+        for number in ('1' + '0' * 400, str(2 ** 63), '-' + str(2 ** 63)):
+            status = self.request('/api/v1/readings/1/correction', 'PUT', headers, '{"value":%s}' % number)[0]
+            self.assertEqual(status, 400)
+
     def test_previous_value_includes_rows_outside_inspection_filter(self):
         with self.connection() as conn:
             conn.execute("UPDATE meter_readings SET device_id='D-1', corrected_value=7, status='ok', inspection_id='earlier' WHERE id=1")

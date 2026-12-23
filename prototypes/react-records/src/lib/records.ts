@@ -120,7 +120,8 @@ export function inspectionOptions(rows: Reading[]): InspectionOption[] {
 function safeCsvCell(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return "";
   const s = String(value);
-  const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
+  // 数値型の負の値は式ではないのでそのまま出す
+  const safe = typeof value !== "number" && /^[=+\-@]/.test(s) ? `'${s}` : s;
   return `"${safe.replaceAll('"', '""')}"`;
 }
 

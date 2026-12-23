@@ -64,6 +64,11 @@ class PCDevicesTests(unittest.TestCase):
         status, _ = self._authed('/api/v1/devices/labels.pdf', 'POST', {'device_ids': ids})
         self.assertEqual(status, 404)  # 413 ではなく本文を受け取り、未登録として返す
 
+    def test_csv_skips_rows_that_are_entirely_empty(self):
+        csv_text = 'device_id,device_name\nD-2,a\n,\n,,,\nD-3,b\n'
+        status, body = self._authed('/api/v1/devices/import', 'POST', {'csv': csv_text, 'apply': True})
+        self.assertEqual((status, body['errors'], body['count']), (200, [], 2))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

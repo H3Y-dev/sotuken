@@ -337,6 +337,9 @@ class PCAPI:
             if not isinstance(body, dict) or set(body) != {'value'}:
                 raise APIError(400, 'invalid_request')
             value = body['value']
+            # 64bitを超える整数は isfinite / SQLite が OverflowError になる
+            if isinstance(value, int) and abs(value) >= 2 ** 63:
+                raise APIError(400, 'invalid_request')
             if value is not None and (isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value)):
                 raise APIError(422, 'validation_failed')
             with _DeviceWriteStorage(self.storage.path).connection() as conn:

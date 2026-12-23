@@ -375,4 +375,15 @@ describe("DevicesView", () => {
     });
     expect(mockApi.downloadDeviceLabels).toHaveBeenCalledWith(["D-02"]);
   });
+
+  it("clears the CSV input so the same file can be picked again", async () => {
+    mockApi.listDevices.mockResolvedValueOnce([]);
+    await mountView();
+    const input = container.querySelectorAll("input").find((i) => i.type === "file" || i.getAttribute("type") === "file")!;
+    await act(async () => {
+      input.value = "devices.csv";
+      input.dispatchEvent(new FakeEvent("change", { bubbles: true }));
+    });
+    expect(input.value).toBe("");
+  });
 });

@@ -459,7 +459,7 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
       <div className="devices-card flex flex-col gap-2">
         <h2 className="text-lg font-bold">CSV一括登録</h2>
         <p>UTF-8のCSVを選択してください。列名: device_id, device_name, unit, min_value, max_value, tolerance_min, tolerance_max（IDと機器名以外は省略可）</p>
-        <label>CSVファイル <input type="file" accept=".csv,text/csv" disabled={csvBusy} onChange={(e) => void readCsv(e.target.files?.[0])} /></label>
+        <label>CSVファイル <input type="file" accept=".csv,text/csv" disabled={csvBusy} onChange={(e) => { void readCsv(e.target.files?.[0]); e.target.value = ""; }} /></label>
         {csvBusy && <p>確認中…</p>}
         {csvError && <p role="alert">{csvError}</p>}
         {csvResult && <>

@@ -55,7 +55,8 @@ def import_device_csv(storage, body):
         headers = reader.fieldnames or []
         if len(headers) != len(set(headers)) or not {'device_id', 'device_name'}.issubset(headers) or set(headers) - _CREATE_KEYS:
             return {'errors': [{'line': 1, 'message': '列名を確認してください。device_id と device_name が必要です。'}], 'count': 0, 'applied': False}
-        rows = [(reader.line_num, row) for row in reader]
+        # ",,," のような全部空の行は飛ばす（余分な列は list で入る）
+        rows = [(reader.line_num, row) for row in reader if any(any(v or '') for v in row.values())]
     except csv.Error:
         return {'errors': [{'line': reader.line_num, 'message': 'CSVの形式が不正です。'}], 'count': 0, 'applied': False}
     if not rows or len(rows) > _MAX_DEVICES:
