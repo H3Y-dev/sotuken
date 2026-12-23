@@ -151,6 +151,32 @@ class TestRectify(PipelineBase):
 
 
 class TestPose(PipelineBase):
+    def test_large_check_disagreement_requires_review_without_changing_value(self):
+        baseline = self.read()
+        with patch('meter_pipeline.pose_detector.detect',
+                   return_value=(make_pose_result(tip=(18.0, 10.0)), 'ok')):
+            result = self.read(pose_model='m.onnx', pose_mode='check')
+        self.assertEqual(result['value'], baseline['value'])
+        self.assertFalse(result['scale_confident'])
+        self.assertGreater(result['pose']['review_diff_fs'], meter_pipeline.POSE_REVIEW_FS)
+
+    def test_unavailable_pose_does_not_change_confidence(self):
+        baseline = self.read()
+        with patch('meter_pipeline.pose_detector.detect', return_value=(None, 'no_detection')):
+            result = self.read(pose_model='m.onnx', pose_mode='check')
+        self.assertEqual(result['scale_confident'], baseline['scale_confident'])
+        self.assertNotIn('review_diff_fs', result['pose'])
+
+    def test_review_threshold_and_independent_global_value(self):
+        for pose_value, expected in ((65.0, True), (65.01, False)):
+            result = {'min_value': 0, 'max_value': 100, 'value': pose_value,
+                      'value_global': 50, 'scale_confident': True,
+                      'pose': {'used': 'needle'}, 'stage': 'ok'}
+            with patch('meter_pipeline.pose_detector.pose_value', return_value=pose_value):
+                meter_pipeline._finalize_optional(result, object(), 'needle', None, False, False, None)
+            self.assertEqual(result['scale_confident'], expected)
+            self.assertEqual(result['value'], pose_value)
+
     def test_check_mode_does_not_change_values(self):
         baseline = self.read()
         pose = make_pose_result()

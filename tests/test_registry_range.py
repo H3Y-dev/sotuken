@@ -41,6 +41,23 @@ class RegistryRangeTests(unittest.TestCase):
     def test_conflict_requires_review(self):
         self.assertEqual(judge_status({'stage': 'ok', 'value': 42, 'scale_confident': False}), 'low_confidence')
 
+    def test_environment_pose_is_opt_in_and_works_without_registry(self):
+        with patch('manager.pipeline_caller.os.path.exists', return_value=True), \
+             patch('manager.pipeline_caller.np.fromfile', return_value=np.zeros(1, dtype=np.uint8)), \
+             patch('manager.pipeline_caller.cv2.imdecode', return_value=np.zeros((2, 2, 3), dtype=np.uint8)), \
+             patch('manager.pipeline_caller.meter_pipeline.read_meter', return_value={'stage': 'ok'}) as read:
+            with patch.dict(os.environ, {'METER_POSE_MODEL': 'model.onnx'}):
+                execute_pipeline('image.png')
+                self.assertEqual(read.call_args.kwargs, {'use_vlm': False, 'pose_model': 'model.onnx', 'pose_mode': 'check'})
+                execute_pipeline('image.png', known_min=0, known_max=100)
+                self.assertEqual(read.call_args.kwargs, {'use_vlm': False, 'known_min': 0, 'known_max': 100,
+                                                        'pose_model': 'model.onnx', 'pose_mode': 'fallback'})
+                execute_pipeline('image.png', pose_model='explicit.onnx')
+                self.assertEqual(read.call_args.kwargs['pose_model'], 'explicit.onnx')
+            with patch.dict(os.environ, {}, clear=True):
+                execute_pipeline('image.png')
+                self.assertEqual(read.call_args.kwargs, {'use_vlm': False})
+
     def test_watcher_passes_sidecar_to_pipeline_runner_for_existing_and_new(self):
         with tempfile.TemporaryDirectory() as directory:
             paths = [os.path.join(directory, name) for name in ('a.png', 'b.png')]

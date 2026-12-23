@@ -34,6 +34,8 @@ STAGE_OK = 'ok'
 
 # pose の値チェック（§7.2）。ここを超えたら agree=False
 POSE_AGREE_FS = 2.5
+# pose と古典方式が大きく乖離した場合の確認基準（フルスケール比）。
+POSE_REVIEW_FS = 15.0
 # pose の中心と古典的な中心の距離の許容（目盛り半径の中央値に対する比）
 POSE_NEEDLE_CENTER_TOL = 0.05
 _POSE_MODES = ('off', 'check', 'needle', 'fallback')
@@ -133,6 +135,16 @@ def _finalize_optional(result, pose_result, pose_mode, processed_img, use_vlm, v
                 diff = abs(v_pose - classical_value) / span * 100.0
                 entry['diff_fs'] = diff
                 entry['agree'] = diff <= POSE_AGREE_FS
+        # 針角度を pose で置換した場合、最終値は古典値ではない。
+        # 置換前の針で求めた全体方式の値と比較する。
+        independent_value = (result.get('value_global')
+                             if entry.get('used') == 'needle' else classical_value)
+        if v_pose is not None and independent_value is not None and pose_range is not None:
+            span = pose_range[1] - pose_range[0]
+            review_diff = abs(v_pose - independent_value) / span * 100.0
+            entry['review_diff_fs'] = review_diff
+            if review_diff > POSE_REVIEW_FS:
+                result['scale_confident'] = False
         if entry.get('used') == 'needle' and entry.get('agree') is False:
             result['scale_confident'] = False
 

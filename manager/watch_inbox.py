@@ -123,8 +123,9 @@ def main():
 
     def run_with_registry(img_path, sidecar):
         known = registered_range(storage, img_path, sidecar)
-        options = ({"known_min": known[0], "known_max": known[1],
-                    "pose_model": args.pose_model} if known else {})
+        options = {"known_min": known[0], "known_max": known[1]} if known else {}
+        if args.pose_model:
+            options["pose_model"] = args.pose_model
         return watcher_module.execute_pipeline(img_path, use_vlm=args.use_vlm, **options)
 
     watcher = FolderWatcher(
