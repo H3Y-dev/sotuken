@@ -62,6 +62,27 @@ function sortDevicesById(items: Device[]): Device[] {
   );
 }
 
+function nextDeviceId(items: Device[]): string {
+  const groups = new Map<string, { count: number; max: bigint; width: number }>();
+  for (const { device_id } of items) {
+    const match = /^([A-Za-z][A-Za-z0-9._-]*?)([0-9]+)$/.exec(device_id);
+    if (!match) continue;
+    const prefix = match[1];
+    const number = BigInt(match[2]);
+    const group = groups.get(prefix);
+    if (!group) groups.set(prefix, { count: 1, max: number, width: match[2].length });
+    else {
+      group.count++;
+      if (number > group.max) { group.max = number; group.width = match[2].length; }
+    }
+  }
+  const selected = [...groups.entries()].sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))[0];
+  if (!selected) return "M-001";
+  const [prefix, group] = selected;
+  const suggestion = prefix + String(group.max + 1n).padStart(group.width, "0");
+  return suggestion.length <= 32 ? suggestion : "M-001";
+}
+
 function formatRange(min: number | null, max: number | null): string {
   if (min === null || max === null) return "未設定";
   return `${min} 〜 ${max}`;
@@ -290,7 +311,7 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
 
   const openCreate = () => {
     setFormMode({ kind: "create" });
-    setFormValues(EMPTY_FORM);
+    setFormValues({ ...EMPTY_FORM, device_id: nextDeviceId(devices) });
     setFieldErrors({});
     setSubmitError("");
   };

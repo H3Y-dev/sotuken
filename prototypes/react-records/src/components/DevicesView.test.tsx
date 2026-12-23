@@ -128,6 +128,16 @@ describe("DevicesView", () => {
     expect(rows[1].textContent).toContain("20 〜 80");
   });
 
+  it("proposes the next ID and allows editing it", async () => {
+    mockApi.listDevices.mockResolvedValueOnce(sampleDevices);
+    await mountView();
+    await act(async () => findButtonByText(container, "新規登録").click());
+    const input = container.querySelector("#device-id")!;
+    expect(input.value).toBe("D-03");
+    await act(async () => setInputValue(input, "P-010"));
+    expect(input.value).toBe("P-010");
+  });
+
   it("adds a new device, updates sorted table, and closes the form", async () => {
     mockApi.listDevices.mockResolvedValueOnce([sampleDevices[0]]);
     const created: Device = {
