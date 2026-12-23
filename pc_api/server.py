@@ -68,6 +68,13 @@ class ReadOnlyStorage:
         rows = self._query(' WHERE id = ?', (row_id,))
         return rows[0] if rows else None
 
+    def device_scales(self):
+        with closing(self._get_connection()) as conn:
+            rows = conn.execute('SELECT device_id, min_value, max_value FROM devices').fetchall()
+        return {device_id: [low, high] for device_id, low, high in rows
+                if isinstance(low, (int, float)) and isinstance(high, (int, float))
+                and math.isfinite(low) and math.isfinite(high) and low < high}
+
 
 class _DeviceReadStorage:
     """Read-only adapter exposing connection() without running Storage DDL."""
@@ -218,14 +225,14 @@ class PCAPI:
             return None
         return stored
 
-    def dto(self, row, previous=None):
+    def dto(self, row, previous=None, scale=None):
         fields = ('reading_id device_name device_id captured_at timestamp received_at value '
                   'status stage confidence failure_stage inspection_id inspection_name route_id corrected_value input_method').split()
         result = {key: getattr(row, key, None) for key in fields}
         for key, value in result.items():
             if isinstance(value, float) and not math.isfinite(value):
                 result[key] = None
-        return dict(result, id=str(row.id), unit=None, previous_value=previous,
+        return dict(result, id=str(row.id), unit=None, previous_value=previous, scale=scale,
                     image_id=self.image_id(row, 'original') if row.image_path else None,
                     overlay_image_id=self.image_id(row, 'overlay') if row.overlay_path else None)
 
@@ -373,12 +380,13 @@ class PCAPI:
                 from pc_api.previous_readings import previous_values
                 all_rows = self.storage.readings()
                 previous = previous_values(all_rows)
+                scales = self.storage.device_scales()
                 rows = filter_readings(all_rows, **query)
             except (ValueError, TypeError):
                 raise APIError(503, 'data_invalid') from None
             if len(rows) > 10000:
                 raise APIError(422, 'validation_failed')
-            return 200, dict(items=[self.dto(r, previous.get(r.id)) for r in rows], total=len(rows)), None
+            return 200, dict(items=[self.dto(r, previous.get(r.id), scales.get(r.device_id)) for r in rows], total=len(rows)), None
         if url.query:
             raise APIError(400, 'invalid_request')
         if path.startswith('/api/v1/readings/'):
@@ -389,7 +397,7 @@ class PCAPI:
                     from pc_api.previous_readings import previous_values
                     history = self.storage._query(' WHERE device_id = ?', (row.device_id,)) if row.device_id else []
                     previous = previous_values(history)
-                    return 200, self.dto(row, previous.get(row.id)), None
+                    return 200, self.dto(row, previous.get(row.id), self.storage.device_scales().get(row.device_id)), None
         if path.startswith('/api/v1/images/'):
             stored = self.image_row(path.removeprefix('/api/v1/images/'))
             if stored:

@@ -9,6 +9,7 @@ export interface Reading {
   value: number | null;
   corrected_value?: number | null;
   previous_value?: number | null;
+  scale?: [number, number] | null;
   input_method?: string | null;
   unit: string | null;
   status: string | null;

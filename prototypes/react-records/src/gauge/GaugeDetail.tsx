@@ -7,6 +7,7 @@ import { Card } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { isSuddenChange } from "@/lib/suddenChange";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { Inspection, MeterResult } from "./model";
 import { SOURCE_LABEL, STAGES, day, formatValue, judge, summarize, time, validTolerance, type Kind } from "./judge";
@@ -63,6 +64,8 @@ function MeterCard({ m, id, number, onPhoto }: { m: MeterResult; id: string; num
   const { kind, reasons, outOfTolerance } = judge(m);
   const hasValue = m.value !== null && kind !== "fail" && kind !== "missing";
   const unit = unitOf(m);
+  const effective = m.correctedValue ?? (m.status === "failed" ? null : m.value);
+  const sudden = isSuddenChange(m.previousValue, effective, m.scale);
   const tol = range(m);
   const label = [
     who(m),
@@ -129,6 +132,8 @@ function MeterCard({ m, id, number, onPhoto }: { m: MeterResult; id: string; num
       </div>
 
       <Stages m={m} kind={kind} />
+
+      {sudden && <p className="rounded-md border border-warn bg-warn-tint p-3 font-bold text-text">急変: 前回との差が目盛り幅の20%以上です</p>}
 
       <p className="flex flex-wrap gap-x-4 text-steel">
         {m.correctedValue != null && <span>訂正値 <strong>{m.correctedValue}</strong>{unit ? ` ${unit}` : ""}</span>}
