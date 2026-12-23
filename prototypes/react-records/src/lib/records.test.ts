@@ -74,4 +74,10 @@ describe("records helper parity with manager/export.py", () => {
     expect(lCsv).toContain('"\'=SUM(1,2)"');
     expect(JSON.parse(toJsonl([r])).id).toBe("9");
   });
+
+  it("both CSV exports distinguish automatic, corrected and effective values", () => {
+    const r = row({ value: 12.3, corrected_value: 0 });
+    expect(toHistoryCsv([r])).toContain('"12.3","0","0"');
+    expect(toLatestCsv(latestPerDevice([r]))).toContain('"12.3","0","0"');
+  });
 });

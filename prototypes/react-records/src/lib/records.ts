@@ -129,6 +129,8 @@ export function toHistoryCsv(rows: Reading[]): string {
     "device_name",
     "device_id",
     "value",
+    "corrected_value",
+    "effective_value",
     "unit",
     "status",
     "stage",
@@ -148,6 +150,8 @@ export function toHistoryCsv(rows: Reading[]): string {
       r.device_name,
       r.device_id,
       r.value,
+      r.corrected_value,
+      r.corrected_value ?? r.value,
       r.unit,
       r.status,
       r.stage,
@@ -164,9 +168,9 @@ export function toHistoryCsv(rows: Reading[]): string {
 }
 
 export function toLatestCsv(rows: LatestReading[]): string {
-  const header = ["メーター名称", "読み取り値", "状態", "撮影・取込時刻", "記録ID"];
+  const header = ["メーター名称", "読み取り値", "訂正値", "採用値", "状態", "撮影・取込時刻", "記録ID"];
   const lines = rows.map((r) =>
-    [r.display_name, r.value, r.status_label, readingTimestamp(r), r.id]
+    [r.display_name, r.value, r.corrected_value, r.corrected_value ?? r.value, r.status_label, readingTimestamp(r), r.id]
       .map(safeCsvCell)
       .join(","),
   );
