@@ -253,6 +253,10 @@ function formatSubmitError(err: unknown): string {
 
 export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
   const [devices, setDevices] = useState<Device[]>([]);
+  const [search, setSearch] = useState("");
+  const searchTerm = search.trim().toLocaleLowerCase();
+  const visibleDevices = devices.filter((device) =>
+    device.device_id.toLocaleLowerCase().includes(searchTerm) || device.device_name.toLocaleLowerCase().includes(searchTerm));
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [labelError, setLabelError] = useState("");
@@ -689,6 +693,9 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
         </Alert>
       )}
 
+      <label className="flex flex-col gap-1">機器ID・機器名で検索
+        <Input id="device-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="機器IDまたは機器名" />
+      </label>
       <div className="devices-table-card">
         <Table>
           <TableHeader>
@@ -708,14 +715,14 @@ export function DevicesView({ onAuthExpired }: { onAuthExpired?: () => void }) {
                   読み込み中
                 </TableCell>
               </TableRow>
-            ) : devices.length === 0 ? (
+            ) : visibleDevices.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={6} className="devices-empty">
-                  登録済みの機器はありません
+                  {devices.length === 0 ? "登録済みの機器はありません" : "該当する機器がありません"}
                 </TableCell>
               </TableRow>
             ) : (
-              devices.map((d) => (
+              visibleDevices.map((d) => (
                 <TableRow key={d.device_id}>
                   <TableCell className="devices-num">{d.device_id}</TableCell>
                   <TableCell>{d.device_name}</TableCell>

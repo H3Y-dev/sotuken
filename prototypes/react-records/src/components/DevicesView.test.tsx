@@ -138,6 +138,18 @@ describe("DevicesView", () => {
     expect(input.value).toBe("P-010");
   });
 
+  it("filters by ID and device name", async () => {
+    mockApi.listDevices.mockResolvedValueOnce(sampleDevices);
+    await mountView();
+    const input = container.querySelector("#device-search")!;
+    await act(async () => setInputValue(input, "d-02"));
+    expect(container.querySelectorAll("tbody")[0].textContent).toContain("ボイラー圧力");
+    expect(container.querySelectorAll("tbody")[0].textContent).not.toContain("冷却水温");
+    await act(async () => setInputValue(input, "冷却"));
+    expect(container.querySelectorAll("tbody")[0].textContent).toContain("冷却水温");
+    expect(container.querySelectorAll("tbody")[0].textContent).not.toContain("ボイラー圧力");
+  });
+
   it("adds a new device, updates sorted table, and closes the form", async () => {
     mockApi.listDevices.mockResolvedValueOnce([sampleDevices[0]]);
     const created: Device = {
