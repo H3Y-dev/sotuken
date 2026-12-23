@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,22 @@ REPO_ROOT = Path(run_pc.REPO_ROOT)
 
 
 class RunPcTests(unittest.TestCase):
+    def setUp(self):
+        # 起動処理が作る manager.db をリポジトリに残さないよう、一時フォルダで実行する。
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(tmp.name)
+
+    def test_main_creates_empty_db_only_without_db_option(self):
+        with patch('pc_api.launcher.main', return_value=0):
+            with self.assertRaises(SystemExit):
+                run_pc.main(['--db', 'other.db'])
+            self.assertFalse(os.path.exists('manager.db'))
+            with self.assertRaises(SystemExit):
+                run_pc.main([])
+            self.assertTrue(os.path.exists('manager.db'))
+
     def test_module_import_is_lazy_for_streamlit_and_receiver(self):
         # トップレベル import を遅延化した契約: モジュール属性として残らない。
         self.assertFalse(hasattr(run_pc, 'stcli'))

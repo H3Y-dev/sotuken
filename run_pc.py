@@ -60,6 +60,10 @@ def main(argv=None) -> None:
         return
 
     # 既定は React 画面 (pc_api.launcher: 受信口＋React)。
+    # 初回起動: --db の指定が無く manager.db も無ければ空の DB を作る（旧画面と同じ挙動）。
+    if not any(a == "--db" or a.startswith("--db=") for a in args) and not os.path.exists("manager.db"):
+        from manager.storage import Storage
+        Storage("manager.db")
     from pc_api.launcher import main as launcher_main
     raise SystemExit(launcher_main(args))
 
