@@ -400,6 +400,10 @@ React UI、`watch_inbox.py`、`usb_pull.py` をそれぞれ別のターミナル
    ```powershell
    .\venv\Scripts\python.exe -m manager.watch_inbox
    ```
+   pose モデルを使う場合は、この監視プロセスを起動するターミナルで先に
+   `$env:METER_POSE_MODEL = 'モデルのONNXファイルの絶対パス'` を設定します。
+   未設定の場合は従来どおり pose を使いません。台帳の範囲がある場合は
+   fallback、ない場合は値を変更しない check モードを使います。
 3. **USB自動吸い出しの起動**:
    ```powershell
    .\venv\Scripts\python.exe -m manager.usb_pull
