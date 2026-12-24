@@ -283,9 +283,158 @@ def calibration_to_ratios(calibration_angles, theta_zero, theta_full, tick_angle
     return result
 
 
-def detect_needle(img, center, *, support_bounds=None):
+def _needle_mask(img):
+    """針らしい画素（暗い線、または赤い線）のマスクを返す。
+
+    針は多くの計器で黒または赤の細い線である。背景（白い盤面）や数字の太い
+    塗りは拾わないよう、暗さ・彩度の両方で絞る。
+    """
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    hue = hsv[:, :, 0]
+    saturation = hsv[:, :, 1]
+    value = hsv[:, :, 2]
+    dark = value < 110
+    red = (((hue <= 10) | (hue >= 170)) & (saturation >= 100) & (value >= 50))
+    return dark | red
+
+
+def _needle_run(mask, cx, cy, dx, dy, *, half=2, gap=8, start=30, max_scan=1200,
+                spread_deg=0.0, steps=9):
+    """中心から(dx,dy)方向へ、針らしい画素が続く長さを返す。
+
+    ハブ（中心の黒丸）を跨がないようstartから測り、gap画素までの途切れは
+    許す。1〜2pxの細い針でも拾えるよう、線の左右half画素も見る。
+    spread_deg>0 のときは±spread_degの範囲で角度を振り、最長を返す
+    （Hough線分は針の縁に乗るため、数度ずれることがある）。
+    """
+    if spread_deg <= 0:
+        return _needle_run_once(mask, cx, cy, dx, dy, half=half, gap=gap,
+                                start=start, max_scan=max_scan)
+    best = 0
+    for index in range(steps):
+        offset = math.radians(spread_deg) * (2.0 * index / (steps - 1) - 1.0)
+        cos_o, sin_o = math.cos(offset), math.sin(offset)
+        rdx = dx * cos_o - dy * sin_o
+        rdy = dx * sin_o + dy * cos_o
+        best = max(best, _needle_run_once(mask, cx, cy, rdx, rdy, half=half,
+                                          gap=gap, start=start, max_scan=max_scan))
+    return best
+
+
+def _needle_run_once(mask, cx, cy, dx, dy, *, half, gap, start, max_scan):
+    h, w = mask.shape
+    nx, ny = -dy, dx
+    last, empty = 0, 0
+    for r in range(start, max_scan):
+        px, py = cx + dx * r, cy + dy * r
+        if not (0 <= px < w and 0 <= py < h):
+            break
+        hit = False
+        for offset in range(-half, half + 1):
+            x = int(px + nx * offset)
+            y = int(py + ny * offset)
+            if 0 <= x < w and 0 <= y < h and mask[y, x]:
+                hit = True
+                break
+        if hit:
+            last, empty = r, 0
+        else:
+            empty += 1
+            if empty > gap:
+                break
+    return max(0, last - start)
+
+
+def _scan_tip(edges, cx, cy, dx, dy, init_x, init_y, gap_thresh, max_scan):
+    """(dx,dy)方向にエッジを辿り、針の先端とみなせる最後の位置を返す。"""
+    h, w = edges.shape
+    tip_x, tip_y = init_x, init_y
+    consecutive_empty = 0
+    for r in range(3, max_scan):
+        px = int(cx + dx * r + 0.5)
+        py = int(cy + dy * r + 0.5)
+        if not (0 <= px < w and 0 <= py < h):
+            break
+        if edges[py, px] > 0:
+            tip_x, tip_y = px, py
+            consecutive_empty = 0
+        else:
+            consecutive_empty += 1
+            if consecutive_empty > gap_thresh:
+                break
+    return tip_x, tip_y
+
+
+def _evaluate_needle_line(img, mask, edges, center, line, *, gap_thresh, max_scan,
+                          run_limit=None, spread_deg=0.0):
+    """線分1本について、向き・先端・支持長を求める。
+
+    向きは「中心から暗い/赤い画素が長く続く側」とする。Houghの線分は針の
+    尾側まで伸びることがあり、線分の遠い端点だけでは180度反転するため。
+    暗い画素がほとんど無い計器（白い針など）では従来どおり遠い端点を使う。
+    """
+    cx, cy = center
+    x1, y1, x2, y2 = line
+    limit = run_limit or max_scan
+    length = math.hypot(x2 - x1, y2 - y1)
+    if length <= 0:
+        return None
+    ax, ay = (x2 - x1) / length, (y2 - y1) / length
+
+    # 線分のうち中心から遠い側の端点（従来の向き）
+    if math.hypot(x1 - cx, y1 - cy) > math.hypot(x2 - cx, y2 - cy):
+        far_x, far_y, near_x, near_y = x1, y1, x2, y2
+    else:
+        far_x, far_y, near_x, near_y = x2, y2, x1, y1
+    if (far_x - cx) * ax + (far_y - cy) * ay < 0:
+        ax, ay = -ax, -ay
+
+    run_far = _needle_run(mask, cx, cy, ax, ay, max_scan=limit,
+                          spread_deg=spread_deg)
+    run_near = _needle_run(mask, cx, cy, -ax, -ay, max_scan=limit,
+                           spread_deg=spread_deg)
+
+    # 針らしい画素が十分ある計器だけ、長い側を向きとして採用する
+    has_paint = max(run_far, run_near) >= 0.15 * min(img.shape[:2])
+    if has_paint and run_near > run_far * 1.15:
+        dx, dy = -ax, -ay
+        init_x, init_y = near_x, near_y
+        run = run_near
+    else:
+        dx, dy = ax, ay
+        init_x, init_y = far_x, far_y
+        run = run_far
+
+    tip_x, tip_y = _scan_tip(
+        edges, cx, cy, dx, dy, init_x, init_y, gap_thresh, limit)
+    tip_distance = math.hypot(tip_x - cx, tip_y - cy)
+    samples = np.arange(3, int(tip_distance) + 1)
+    h, w = edges.shape
+    xs = np.clip(np.rint(cx + dx * samples).astype(int), 0, w - 1)
+    ys = np.clip(np.rint(cy + dy * samples).astype(int), 0, h - 1)
+    continuity = float(np.mean(edges[ys, xs] > 0)) if len(samples) else 0.0
+
+    return {
+        'line': (int(x1), int(y1), int(x2), int(y2)),
+        'direction': (dx, dy),
+        'tip': (int(tip_x), int(tip_y)),
+        'tip_distance': tip_distance,
+        'paint_run': run,
+        'has_paint': has_paint,
+        'continuity': continuity,
+    }
+
+
+def detect_needle(img, center, *, support_bounds=None, scale_radius=None,
+                  min_paint_ratio=0.30, min_continuity=0.10, max_trials=15):
     """
     中心を通る直線のうち最も長いものを針とみなして検出する。
+
+    scale_radius: 目盛り帯までの半径（省略可）。指定すると、針らしい画素が
+        その一定割合まで届かない候補（画面の筋や文字の縁を拾った場合）を
+        捨てて次点の候補を試す。全候補が届かなければ None を返す。
+    min_paint_ratio: 針と認める最小の支持長（scale_radiusに対する比）。
+    min_continuity: 針と認める最小のエッジ連続率（補助的な条件）。
 
     戻り値: {'line': (x1,y1,x2,y2), 'direction': (dx,dy), 'tip': (x,y)}
             検出できなければ None
@@ -332,36 +481,55 @@ def detect_needle(img, center, *, support_bounds=None):
     if needle_line is None:
         return None
 
-    x1, y1, x2, y2 = needle_line
-    d1 = math.hypot(x1 - cx, y1 - cy)
-    d2 = math.hypot(x2 - cx, y2 - cy)
-
-    # 中心から遠い側を針の向きとする（中心を挟んで反対を向かないように）
-    ndx, ndy = float(x2 - x1), float(y2 - y1)
-    far_x, far_y = (x1, y1) if d1 > d2 else (x2, y2)
-    if (far_x - cx) * ndx + (far_y - cy) * ndy < 0:
-        ndx, ndy = -ndx, -ndy
-    n_len = math.hypot(ndx, ndy)
-    ndx, ndy = ndx / n_len, ndy / n_len
-
-    # 針の向きに沿ってエッジを辿り、実際の先端位置を求める
-    # （Hough線分は針の一部しか捉えていないことがあるため）
     gap_thresh = max(8, int(min(h, w) * 0.025))
     max_scan = int(min(h, w) * 0.60)
-    tip_x, tip_y = far_x, far_y
-    consecutive_empty = 0
-    for r in range(3, max_scan):
-        px = int(cx + ndx * r + 0.5)
-        py = int(cy + ndy * r + 0.5)
-        if not (0 <= px < w and 0 <= py < h):
+    # 目盛り帯の少し外までで走査を打ち切る。画面全体を走査すると、盤面の外の
+    # 線（枠や背景）を針と誤認しやすくなるため。
+    run_limit = int(min(max_scan, 1.05 * scale_radius)) if scale_radius else max_scan
+    mask = _needle_mask(img)
+
+    # 色で選んだ最有力候補をまず試し、針として届いていなければ次点を試す。
+    # （画面の筋や文字の縁を「最長の線」として拾ってしまうことがあるため）
+    trials = [needle_line]
+    seen = {tuple(needle_line)}
+    for line in sorted(candidates,
+                       key=lambda l: math.hypot(l[2] - l[0], l[3] - l[1]),
+                       reverse=True):
+        key = tuple(line)
+        if key in seen:
+            continue
+        seen.add(key)
+        trials.append(line)
+        if len(trials) >= max_trials:
             break
-        if edges[py, px] > 0:
-            tip_x, tip_y = px, py
-            consecutive_empty = 0
+
+    evaluations = []
+    for line in trials:
+        entry = _evaluate_needle_line(
+            img, mask, edges, center, line,
+            gap_thresh=gap_thresh, max_scan=max_scan,
+            run_limit=run_limit, spread_deg=8.0)
+        if entry is not None:
+            evaluations.append(entry)
+    if not evaluations:
+        return None
+
+    if scale_radius is None:
+        chosen = evaluations[0]
+    else:
+        # 針が暗い/赤い計器かどうかを先に判定する。白い針など色が付かない
+        # 計器では、従来どおり最有力候補をそのまま使う（棄却しない）。
+        paint_ref = 0.15 * min(h, w)
+        any_paint = any(entry['paint_run'] >= paint_ref for entry in evaluations)
+        if not any_paint:
+            chosen = evaluations[0]
         else:
-            consecutive_empty += 1
-            if consecutive_empty > gap_thresh:
-                break
+            chosen = next((entry for entry in evaluations
+                           if entry['paint_run'] >= min_paint_ratio * scale_radius
+                           and entry['continuity'] >= min_continuity), None)
+            if chosen is None:
+                # どの候補も針として届かない。誤った値を出すより失敗にする。
+                return None
 
     lengths = sorted((math.hypot(x2 - x1, y2 - y1),
                       math.atan2(y2 - y1, x2 - x1))
@@ -370,21 +538,16 @@ def detect_needle(img, center, *, support_bounds=None):
     # 同じ針の両縁は競合候補に数えない（方向差10度以上の直線と比較）。
     other = [length for length, angle in lengths
              if abs(math.sin(angle - longest_angle)) > math.sin(math.radians(10))]
-    tip_distance = math.hypot(tip_x - cx, tip_y - cy)
-    samples = np.arange(3, int(tip_distance) + 1)
-    xs = np.clip(np.rint(cx + ndx * samples).astype(int), 0, w - 1)
-    ys = np.clip(np.rint(cy + ndy * samples).astype(int), 0, h - 1)
-    continuity = float(np.mean(edges[ys, xs] > 0)) if len(samples) else 0.0
 
     return {
-        'line': (int(x1), int(y1), int(x2), int(y2)),
-        'direction': (ndx, ndy),
-        'tip': (int(tip_x), int(tip_y)),
-        'angle_tip': math.atan2(tip_y - cy, tip_x - cx),
+        'line': chosen['line'],
+        'direction': chosen['direction'],
+        'tip': chosen['tip'],
+        'angle_tip': math.atan2(chosen['tip'][1] - cy, chosen['tip'][0] - cx),
         'needle_confidence': {
             'candidate_count': len(candidates),
             'length_ratio': longest / max(other) if other else None,
-            'edge_continuity': continuity,
+            'edge_continuity': chosen['continuity'],
         },
     }
 

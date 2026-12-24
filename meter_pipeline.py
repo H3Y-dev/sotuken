@@ -199,12 +199,120 @@ def _detect_center(img):
     return None, None
 
 
+def _value_position(result):
+    """値が目盛り範囲のどこにあるかを0〜1で返す。決められなければNone。
+
+    例: 0〜150℃の計器で20℃なら0.13。範囲の端に張り付いているかを見るために使う。
+    """
+    value = result.get('value')
+    low = result.get('min_value')
+    high = result.get('max_value')
+    if value is None or low is None or high is None or high == low:
+        return None
+    try:
+        return (float(value) - float(low)) / (float(high) - float(low))
+    except (TypeError, ValueError):
+        return None
+
+
+def _read_quality(result):
+    """読み取り結果の確からしさ（向きを変えた2つの結果を比べるための目安）。
+
+    値が目盛り範囲の端に近いほど低く評価する。端に張り付いた値は、向きを
+    誤って針が弧の外に出たとき（0や満点への丸め）にも現れるため。
+    """
+    if result.get('stage') != STAGE_OK:
+        return -1.0
+    position = _value_position(result)
+    if position is None:
+        return 0.0
+    position = min(1.0, max(0.0, position))
+    return min(position, 1.0 - position)
+
+
+def _value_needs_orientation_recheck(result):
+    """向きを疑って読み直すべき結果か。
+
+    値が目盛り範囲の端（0または満点の1%以内）に張り付いている、または読めて
+    いないとき。180度を向き誤りすると、針が弧の外に出て端へ丸められる。
+    """
+    if result.get('stage') != STAGE_OK:
+        return True
+    position = _value_position(result)
+    if position is None:
+        return True
+    return position <= 0.01 or position >= 0.99
+
+
+def _retry_with_other_orientation(img, result, read_with_orientation, max_tries=1):
+    """向きの判定を誤った可能性があるとき、別の向きで読み直して良い方を返す。
+
+    読み直すのは、向きが0度以外に決まり、かつ値が端に張り付いている（または
+    読めていない）ときだけ。読めた数字の件数が多い順に別の向きを試し、結果が
+    良くなる場合だけ差し替える。遅くなるのは疑わしい画像に限られる。
+    """
+    angle = result.get('orientation_angle')
+    if angle in (None, 0):
+        return result
+    if not _value_needs_orientation_recheck(result):
+        return result
+
+    counts = result.get('orientation_counts') or {}
+    others = [candidate for candidate in (0, 90, 180, 270) if candidate != angle]
+    others.sort(key=lambda candidate: (-counts.get(candidate, 0), candidate))
+
+    current_quality = _read_quality(result)
+    for candidate in others[:max_tries]:
+        try:
+            retry = read_with_orientation(candidate)
+        except Exception:
+            continue
+        retry['orientation_retry'] = {'from': angle, 'to': candidate}
+        if _read_quality(retry) > current_quality:
+            return retry
+    return result
+
+
 def read_meter(img, use_vlm=False, *, local_read=True, local_checks=(), needle_angle='segment',
                rectify=False, rectify_oblique=None, edge_recovery=False,
                pose_model=None, pose_mode='check', vlm_check=False, vlm_crop=False,
                known_min=None, known_max=None):
     """
     画像1枚を自動で読み取る。
+
+    内部で向き補正をやり直すことがある（下の _read_meter_once を参照）。引数と
+    戻り値は _read_meter_once と同じ。
+
+    追加: 読み取った値が目盛り範囲の端（0 または満点の近く）に張り付いたとき、
+    向きの判定が誤っている可能性があるため、別の向きでもう一度読む。
+    結果が良くなる場合だけ、そちらを返す（同一画像を二度読むぶん遅くなるが、
+    180度の向き誤りで0に丸められる誤読を防ぐ）。
+    """
+    result = _read_meter_once(
+        img, use_vlm, local_read=local_read, local_checks=local_checks,
+        needle_angle=needle_angle, rectify=rectify, rectify_oblique=rectify_oblique,
+        edge_recovery=edge_recovery, pose_model=pose_model, pose_mode=pose_mode,
+        vlm_check=vlm_check, vlm_crop=vlm_crop, known_min=known_min,
+        known_max=known_max)
+    return _retry_with_other_orientation(
+        img, result,
+        lambda angle: _read_meter_once(
+            img, use_vlm, local_read=local_read, local_checks=local_checks,
+            needle_angle=needle_angle, rectify=rectify, rectify_oblique=rectify_oblique,
+            edge_recovery=edge_recovery, pose_model=pose_model, pose_mode=pose_mode,
+            vlm_check=vlm_check, vlm_crop=vlm_crop, known_min=known_min,
+            known_max=known_max, forced_orientation=angle))
+
+
+def _read_meter_once(img, use_vlm=False, *, local_read=True, local_checks=(), needle_angle='segment',
+                     rectify=False, rectify_oblique=None, edge_recovery=False,
+                     pose_model=None, pose_mode='check', vlm_check=False, vlm_crop=False,
+                     known_min=None, known_max=None, forced_orientation=None):
+    """
+    画像1枚を自動で読み取る。
+
+    forced_orientation: 向き補正の結果を固定する（0/90/180/270）。None（既定）なら
+             画像から判定する。向きの判定を誤ったときの読み直しに使う。
 
     use_vlm: Falseにすると、VLM（Ollama）を使う処理をすべて飛ばす。
              VLMはモデルのロード状態で応答が変わることがあるため、測定結果を
@@ -298,16 +406,26 @@ def read_meter(img, use_vlm=False, *, local_read=True, local_checks=(), needle_a
     # 4方向でOCRを試し、一番多く数字が読めた向きを採用する。
     # 採用方向のOCR結果を保持し、正円化で画像が変わらなければ後段へ引き継ぐ。
     orientation_numbers = None
-    try:
-        if getattr(orientation.normalize_orientation, '_supports_numbers_cache', False) is True:
-            img, orientation_angle, _best_count, _zero_count, orientation_numbers = (
-                orientation.normalize_orientation_with_numbers(img))
-        else:
-            img, orientation_angle, _best_count, _zero_count = (
-                orientation.normalize_orientation(img))
-        result['orientation_angle'] = orientation_angle
-    except Exception:
-        pass
+    if forced_orientation is not None:
+        # 向きを固定して読み直す（判定を誤ったときの再試行）。OCR結果は引き継がず、
+        # 後段にこの画像で読み直させる。
+        img = orientation.rotate(img, forced_orientation)
+        result['orientation_angle'] = forced_orientation
+        result['orientation_forced'] = True
+    else:
+        try:
+            if getattr(orientation.normalize_orientation, '_supports_numbers_cache', False) is True:
+                orientation_counts = {}
+                img, orientation_angle, _best_count, _zero_count, orientation_numbers = (
+                    orientation.normalize_orientation_with_numbers(
+                        img, counts_out=orientation_counts))
+                result['orientation_counts'] = orientation_counts
+            else:
+                img, orientation_angle, _best_count, _zero_count = (
+                    orientation.normalize_orientation(img))
+            result['orientation_angle'] = orientation_angle
+        except Exception:
+            pass
 
     # ── 斜め写真の正円化（オプトイン。向き補正の後、processed_img 確定の前） ──
     if rectify:
@@ -438,7 +556,20 @@ def _read_optional(img, center, ticks, scale, numbered_points, result, *,
         result['scale_source'] = scale.get('source')
         result['scale_confident'] = scale.get('is_confident')
     result['ticks'] = ticks
-    needle = meter_reader.detect_needle(img, center)
+    # 目盛り帯までの半径。針がここまで届かない候補（画面の筋など）を棄却する目安。
+    scale_radius = None
+    if scale is not None:
+        ccx, ccy = center
+        try:
+            zx, zy = scale['zero_pt']
+            fx, fy = scale['full_pt']
+            scale_radius = max(math.hypot(zx - ccx, zy - ccy),
+                               math.hypot(fx - ccx, fy - ccy)) or None
+        except (KeyError, TypeError, ValueError):
+            # zero_pt/full_pt が座標ペアでない場合（テストの代替データなど）は
+            # 半径による棄却を行わない。
+            scale_radius = None
+    needle = meter_reader.detect_needle(img, center, scale_radius=scale_radius)
     pose_angle = None
     if pose_mode in ('needle', 'fallback'):
         pose_angle = _pose_needle_angle(center, ticks, pose_result, result)

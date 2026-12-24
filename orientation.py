@@ -1,10 +1,13 @@
 import cv2
 import scale_value_detect
 
-def normalize_orientation_with_numbers(img, min_margin=2):
+def normalize_orientation_with_numbers(img, min_margin=2, counts_out=None):
     """
     4方向でOCRを試し、採用方向の画像・角度・件数・OCR結果リストを返す。
     採用方向のOCR結果を後段へ引き継ぐことで、同一画像への重複OCRを防ぐ。
+
+    counts_out にdictを渡すと、各方向で読めた数字の件数を書き込む。読めなかった
+    向きが正解だった場合に、後段が別の向きで読み直すときの候補選択に使う。
     """
     counts = {}
     ocr_by_angle = {}
@@ -21,6 +24,9 @@ def normalize_orientation_with_numbers(img, min_margin=2):
         if counts[angle] >= zero_count + min_margin and counts[angle] > best_count:
             best_count = counts[angle]
             best_angle = angle
+
+    if counts_out is not None:
+        counts_out.update(counts)
 
     return _rotate(img, best_angle), best_angle, best_count, zero_count, ocr_by_angle[best_angle]
 
@@ -58,3 +64,11 @@ def _rotate(img, angle):
     elif angle == 270:
         return cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
     return img
+
+
+def rotate(img, angle):
+    """画像を指定した角度だけ回転させる（外部から使う公開名）。
+
+    向きの判定をやり直すとき、呼び出し側が同じ回転規則で画像を作れるようにする。
+    """
+    return _rotate(img, angle)
